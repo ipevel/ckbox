@@ -142,6 +142,7 @@ enum AppMessageType {
   stunTest,
   iperf,
   localPing,
+  traceroute,
 }
 
 enum InvokeMessageType { protect, process }
@@ -293,6 +294,7 @@ enum ActionMethod {
   cancelStunTest,
   routeTrace,
   dnsQuery,
+  dnsTrace,
   mrsPrepare,
   mrsLookup,
   mrsDump,
@@ -312,6 +314,8 @@ enum ActionMethod {
   cancelIperfClient,
   startLocalPing,
   cancelLocalPing,
+  startTraceroute,
+  cancelTraceroute,
   parseNodes,
   registerWarp,
   testNode,
@@ -807,6 +811,8 @@ enum MrsRawSource {
 }
 
 enum StoreSpace { ip, speedTest, toolbox }
+
+enum ToolHistoryKey { route, dns, traceroute, iperf, mrs, localPing, ip }
 
 enum IpRiskLevel { low, medium, high, veryHigh }
 

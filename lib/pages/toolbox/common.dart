@@ -1,9 +1,11 @@
 import 'dart:math';
 
 import 'package:ckbox/common/common.dart';
+import 'package:ckbox/enum/enum.dart';
 import 'package:ckbox/models/models.dart';
 import 'package:ckbox/state.dart';
 import 'package:ckbox/widgets/widgets.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 String toolEffectiveProxy(List<Group> groups, String proxy) {
@@ -756,13 +758,15 @@ class ToolNumberSegmented extends StatelessWidget {
 }
 
 mixin ToolHistoryMixin<T extends StatefulWidget> on State<T> {
-  String get historyKey;
+  ToolHistoryKey get historyKey;
 
   List<String> history = const [];
 
   void loadHistory() {
-    ToolHistoryStore.instance.load(historyKey).then((items) {
-      if (!mounted) return;
+    final store = ToolHistoryStore.instance;
+    history = store.cached(historyKey) ?? const [];
+    store.load(historyKey).then((items) {
+      if (!mounted || listEquals(items, history)) return;
       setState(() => history = items);
     });
   }

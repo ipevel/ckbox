@@ -1001,10 +1001,9 @@ class AppController {
   }
 
   Future<void> checkManagedScriptVersionUpgrade() async {
-    final currentVersion = ManagedScript.version(
-      _ref.read(managedSettingProvider),
-    );
-    if (currentVersion.isEmpty) return;
+    final digest = ManagedScript.version(_ref.read(managedSettingProvider));
+    if (digest.isEmpty) return;
+    final currentVersion = '$scriptCacheVersion:$digest';
     final prefs = await preferences.sharedPreferencesCompleter.future;
     final lastVersion = prefs?.getString(lastManagedScriptVersionKey);
     if (lastVersion == currentVersion) return;
@@ -2796,7 +2795,7 @@ class AppController {
       ),
     );
     final result = await globalState
-        .showAdaptiveSheet<({Rule rule, bool shared})>(
+        .showAdaptiveSheet<({List<Rule> rules, bool shared})>(
           child: AddRuleDialog(
             rule: rule,
             shared: managed ? shared : null,
@@ -2808,23 +2807,27 @@ class AppController {
     if (result == null) {
       return;
     }
-    final res = result.rule;
+    final ids = {for (final item in result.rules) item.id};
     ref.read(profileOverrideStateProvider.notifier).updateState((state) {
       final model = state.copyWith.overrideData!(
         rule: state.overrideData!.rule.updateRules((rules) {
-          final index = rules.indexWhere((item) => item.id == res.id);
-          if (index == -1) {
-            return List.from([res, ...rules]);
-          }
-          return List.from(rules)..[index] = res;
+          final updated = {
+            for (final item in result.rules)
+              if (rules.any((rule) => rule.id == item.id)) item.id: item,
+          };
+          return [
+            for (final item in result.rules)
+              if (!updated.containsKey(item.id)) item,
+            for (final item in rules) updated[item.id] ?? item,
+          ];
         }),
       );
       return model.copyWith(
         sharedRules: result.shared
-            ? {...state.sharedRules, res.id}
+            ? {...state.sharedRules, ...ids}
             : {
                 for (final id in state.sharedRules)
-                  if (id != res.id) id,
+                  if (!ids.contains(id)) id,
               },
       );
     });
@@ -2845,7 +2848,7 @@ class AppController {
     if (snippet == null) return;
     final managed = profile.isManaged;
     final result = await globalState
-        .showAdaptiveSheet<({Rule rule, bool shared})>(
+        .showAdaptiveSheet<({List<Rule> rules, bool shared})>(
           child: AddRuleDialog(
             snippet: snippet,
             metadata: metadata,
@@ -2857,7 +2860,7 @@ class AppController {
       _ref
           .read(managedSettingProvider.notifier)
           .updateState(
-            (state) => state.copyWith(rules: [result.rule, ...state.rules]),
+            (state) => state.copyWith(rules: [...result.rules, ...state.rules]),
           );
     } else {
       _ref.read(profilesProvider.notifier).updateProfile(profile.id, (state) {
@@ -2866,7 +2869,7 @@ class AppController {
           overrideData: overrideData.copyWith(
             enable: true,
             rule: overrideData.rule.updateRules(
-              (rules) => [result.rule, ...rules],
+              (rules) => [...result.rules, ...rules],
             ),
           ),
         );

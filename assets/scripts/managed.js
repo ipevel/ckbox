@@ -4,7 +4,6 @@
  * 自定义分流远程规则集：@ipevel https://github.com/ipevel/cboard-rulesets
  */
 
-// @version 2026112601
 const Compatible_With_Ckbox = { ruleOptionsEnable: true };
 
 const ruleOptionsEnable = {
@@ -1493,10 +1492,102 @@ const commonDnsList = [
   'nextdns',
 
   'dns.apple',
+  '101.101.101.101',
+  '101.102.103.104',
+  '149.112.112.9',
+  '185.222.222.222',
+  '194.242.2.3',
+  '194.242.2.4',
+  '194.242.2.5',
+  '194.242.2.6',
+  '194.242.2.9',
+  '2001:4860:4860::64',
+  '2001:4860:4860::6464',
+  '2001:de4::101',
+  '2001:de4::102',
+  '2400:7fc0:849e:200::4',
+  '2400:7fc0:849e:200::8',
+  '2402:4e00:1::',
+  '2402:f000:1:416:101:6:6:6',
+  '2404:c2c0:85d8:901::4',
+  '2404:c2c0:85d8:901::8',
+  '2606:1a40:1::',
+  '2606:1a40::',
+  '2606:1a40::11',
+  '2620:119:fc::2',
+  '2620:119:fc::3',
+  '2620:119:fc::4',
+  '2620:fe::10',
+  '2620:fe::11',
+  '2620:fe::fe:10',
+  '2620:fe::fe:11',
+  '2620:fe::fe:9',
+  '2a02:6b8:0:1::feed:a11',
+  '2a02:6b8:0:1::feed:bad',
+  '2a02:6b8::feed:a11',
+  '2a02:6b8::feed:bad',
+  '2a07:e340::3',
+  '2a07:e340::4',
+  '2a07:e340::5',
+  '2a07:e340::6',
+  '2a07:e340::9',
+  '2a09::',
+  '2a0d:2a00:1::',
+  '2a0d:2a00:1::1',
+  '2a0d:2a00:2::',
+  '2a0d:2a00:2::1',
+  '2a10:50c0::1:ff',
+  '2a10:50c0::2:ff',
+  '2a11::',
+  '45.11.45.11',
+  '76.76.2.11',
+  '77.88.8.2',
+  '77.88.8.3',
+  '77.88.8.7',
+  '77.88.8.88',
+  '94.140.14.140',
+  '94.140.14.141',
+  'cleanbrowsing',
+  'controld',
+  'dns.sb',
+  'mullvad',
+  'tuna.tsinghua',
+  'twnic',
+  'yandex',
 ];
 
-const commonDnsIps = new Set(commonDnsList.filter(isIpAddress));
+const commonDnsIps = new Set(commonDnsList.filter(isIpAddress).map(canonicalIp));
 const commonDnsKeywords = commonDnsList.filter((dns) => !isIpAddress(dns));
+
+function canonicalIp(ip) {
+  if (!ip.includes(':')) return ip;
+  const halves = ip.split('::');
+  if (halves.length > 2) return ip;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return ip;
+  const groups = [...head, ...Array(halves.length === 2 ? fill : 0).fill('0'), ...tail];
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return ip;
+  const parts = groups.map((group) => parseInt(group, 16).toString(16));
+  let bestStart = -1;
+  let bestLength = 1;
+  for (let i = 0; i < 8; ) {
+    if (parts[i] !== '0') {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < 8 && parts[j] === '0') j++;
+    if (j - i > bestLength) {
+      bestStart = i;
+      bestLength = j - i;
+    }
+    i = j;
+  }
+  if (bestStart < 0) return parts.join(':');
+  return `${parts.slice(0, bestStart).join(':')}::${parts.slice(bestStart + bestLength).join(':')}`;
+}
 
 function dnsHost(dns) {
   let host = dns.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split(/[/?#]/, 1)[0];
@@ -1825,16 +1916,30 @@ function buildDnsAndHostsConfig(config, filteredProxies, dnsPolicyGroups) {
 
   const originalDnsConfig = config.dns || {};
 
-  const proxyServerNameservers = originalDnsConfig['proxy-server-nameserver'] || [];
-  const listenValue = originalDnsConfig.listen;
+  const listenMatch =
+    typeof originalDnsConfig.listen === 'string'
+      ? originalDnsConfig.listen.trim().toLowerCase().match(/^(?:\[([^\]]*)\]|([^:]*)):(\d+)$/)
+      : null;
+  const listenHost = listenMatch ? canonicalIp(listenMatch[1] ?? listenMatch[2]) : '';
+  const listenPort = listenMatch?.[3] ?? '';
+  const isLoopbackHost = (host) => host === '127.0.0.1' || host === '::1' || host === 'localhost';
+  const isListenDns = (dns) => {
+    if (!listenPort || dns == null) return false;
+    const raw = String(dns).trim().toLowerCase().split('#', 1)[0].trim();
+    const m = raw.match(/^(?:(udp|tcp):\/\/)?(?:[^/?#@]*@)?(?:\[([^\]]*)\]|([^:/?#]+))(?::(\d+))?(?:[/?]|$)/);
+    if (!m || (m[4] || '53') !== listenPort) return false;
+    const host = canonicalIp(m[2] ?? m[3]);
+    return (
+      host === listenHost ||
+      (isLoopbackHost(host) &&
+        (listenHost === '' || listenHost === '0.0.0.0' || listenHost === '::' || isLoopbackHost(listenHost)))
+    );
+  };
 
-  const shouldRewriteByHosts =
-    proxyServerNameservers.length === 1 &&
-    typeof listenValue === 'string' &&
-    listenValue.length > 0 &&
-    (proxyServerNameservers.some((dns) => String(dns).toLowerCase().includes(listenValue.toLowerCase())) ||
-      (listenValue.includes('0.0.0.0') &&
-        proxyServerNameservers.some((dns) => String(dns).toLowerCase().includes('127.0.0.1'))));
+  const proxyServerNameservers = originalDnsConfig['proxy-server-nameserver'] || [];
+  const proxyPolicyValues = Object.values(originalDnsConfig['proxy-server-nameserver-policy'] || {}).flat();
+
+  const shouldRewriteByHosts = [...proxyServerNameservers, ...proxyPolicyValues].some(isListenDns);
 
   const mappedProxies = shouldRewriteByHosts ? applyHostsToProxies(filteredProxies, config.hosts) : filteredProxies;
 
@@ -1847,21 +1952,19 @@ function buildDnsAndHostsConfig(config, filteredProxies, dnsPolicyGroups) {
 
   const matchProxyDomain = createDomainMatcher(proxyDomains);
 
-  const privateProxyServerNameservers = shouldRewriteByHosts ? [] : proxyServerNameservers;
-
   const isCommonDns = (dns) => {
     const value = String(dns).trim().toLowerCase();
     if (value === 'system' || value === 'system://') return true;
 
     const host = dnsHost(value);
-    return commonDnsIps.has(host) || commonDnsKeywords.some((keyword) => host.includes(keyword));
+    return commonDnsIps.has(canonicalIp(host)) || commonDnsKeywords.some((keyword) => host.includes(keyword));
   };
 
   const privateDNS = [
     ...new Set(
-      [...(originalDnsConfig.nameserver || []), ...privateProxyServerNameservers]
+      [...(originalDnsConfig.nameserver || []), ...proxyServerNameservers]
         .map(stripDnsSuffix)
-        .filter((dns) => dns.length > 0 && !isCommonDns(dns)),
+        .filter((dns) => dns.length > 0 && !isCommonDns(dns) && !isListenDns(dns)),
     ),
   ];
 
@@ -1870,10 +1973,12 @@ function buildDnsAndHostsConfig(config, filteredProxies, dnsPolicyGroups) {
     ...originalDnsConfig['nameserver-policy'],
     ...originalDnsConfig['proxy-server-nameserver-policy'],
   })) {
-    if (!matchProxyDomain(domain)) continue;
+    if (!matchProxyDomain(domain) || dns == null) continue;
 
-    const stripedDns = Array.isArray(dns) ? dns.map(stripDnsSuffix).filter((d) => d.length > 0) : stripDnsSuffix(dns);
-    if (Array.isArray(stripedDns) && stripedDns.length === 0) continue;
+    const stripedDns = Array.isArray(dns)
+      ? dns.map(stripDnsSuffix).filter((d) => d.length > 0 && !isListenDns(d))
+      : stripDnsSuffix(dns);
+    if (Array.isArray(stripedDns) ? stripedDns.length === 0 : !stripedDns || isListenDns(stripedDns)) continue;
 
     matchedProxyPolicy[domain] = stripedDns;
   }

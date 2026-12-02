@@ -3,6 +3,7 @@ import 'package:ckbox/models/clash_config.dart';
 import 'package:ckbox/models/config.dart';
 import 'package:ckbox/providers/providers.dart';
 import 'package:ckbox/state.dart';
+import 'package:ckbox/views/config/dns.dart';
 import 'package:ckbox/views/config/general.dart';
 import 'package:ckbox/views/config/network.dart';
 import 'package:ckbox/views/config/ntp.dart';
@@ -76,6 +77,17 @@ class _ConfigViewState extends State<ConfigView> {
           ],
           builder: (_) => const NetworkListView(),
         ),
+      ),
+      ListItem(
+        title: const Text('DNS'),
+        subtitle: Text(appLocalizations.dnsDesc),
+        leading: const AppIcon(Icons.dns_outlined),
+        trailing: AppIcon(
+          Icons.chevron_right_rounded,
+          size: 20,
+          color: context.colorScheme.onSurfaceVariant.opacity60,
+        ),
+        onTap: () => showDnsConfig(context),
       ),
       ListItem.next(
         title: const Text('NTP'),

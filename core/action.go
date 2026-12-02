@@ -248,6 +248,12 @@ func handleAction(action *Action, result ActionResult) {
 	case cancelLocalPingMethod:
 		result.success(toolbox.HandleCancelLocalPing())
 		return
+	case startTracerouteMethod:
+		result.success(toolbox.HandleStartTraceroute(action.Data.(string)))
+		return
+	case cancelTracerouteMethod:
+		result.success(toolbox.HandleCancelTraceroute())
+		return
 	case parseNodesMethod:
 		result.success(handleParseNodes(action.Data.(string)))
 		return
@@ -262,6 +268,9 @@ func handleAction(action *Action, result ActionResult) {
 		return
 	case dnsQueryMethod:
 		result.success(toolbox.HandleDnsQuery(action.Data.(string)))
+		return
+	case dnsTraceMethod:
+		result.success(toolbox.HandleDnsTrace(action.Data.(string)))
 		return
 	case mrsPrepareMethod:
 		result.success(toolbox.HandleMrsPrepare())

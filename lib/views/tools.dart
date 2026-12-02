@@ -14,6 +14,7 @@ import 'package:ckbox/views/config/config.dart';
 import 'package:ckbox/views/config/experimental.dart';
 import 'package:ckbox/views/config/general.dart';
 import 'package:ckbox/views/config/network.dart';
+import 'package:ckbox/views/config/dns.dart';
 import 'package:ckbox/views/config/ntp.dart';
 import 'package:ckbox/views/config/sniffer.dart';
 import 'package:ckbox/views/config/tunnel.dart';
@@ -1070,6 +1071,15 @@ class _ToolViewState extends ConsumerState<ToolsView> {
         ),
       ),
     ]);
+
+    items.add(
+      _SearchItem(
+        title: 'DNS',
+        subtitle: appLocalizations.dnsDesc,
+        category: configCategory,
+        onTap: (context, _) => showDnsConfig(context),
+      ),
+    );
 
     final ntpCategory = '$configCategory/NTP';
     items.addAll([
