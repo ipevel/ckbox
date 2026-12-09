@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 class AppPath {
   static AppPath? _instance;
   Completer<Directory> dataDir = Completer();
-  Completer<Directory> downloadDir = Completer();
+  Completer<Directory?> downloadDir = Completer();
   Completer<Directory> tempDir = Completer();
   late String appDirPath;
   late final bool isPortable;
@@ -196,9 +196,9 @@ class AppPath {
     return null;
   }
 
-  Future<String> get downloadDirPath async {
+  Future<String?> get downloadDirPath async {
     final directory = await downloadDir.future;
-    return directory.path;
+    return directory?.path;
   }
 
   Future<String> get homeDirPath async {
@@ -289,6 +289,11 @@ class AppPath {
     final directory = Directory(join(await homeDirPath, 'relay'));
     await directory.create(recursive: true);
     return directory.path;
+  }
+
+  Future<String> get wallpaperPath async {
+    final directory = await dataDir.future;
+    return join(directory.path, 'wallpaper');
   }
 
   Future<String> get uiPath async {

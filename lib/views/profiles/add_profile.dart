@@ -17,7 +17,7 @@ import 'panel_login_view.dart';
 import 'panel_accounts_view.dart';
 import 'tv_qr_import_dialog.dart';
 
-class AddProfileView extends StatelessWidget {
+class AddProfileView extends StatelessWidget with WallpaperProfilesTarget {
   final BuildContext context;
 
   const AddProfileView({super.key, required this.context});

@@ -51,6 +51,7 @@ export 'text.dart';
 export 'tray.dart';
 export 'ui_manager.dart';
 export 'utils.dart';
+export 'wallpaper.dart';
 export 'window.dart';
 export 'media_unlock_checker.dart';
 export 'panel_client.dart';

@@ -198,7 +198,7 @@ class _BindingEditor extends StatelessWidget {
   }
 }
 
-class EditNodeView extends ConsumerStatefulWidget {
+class EditNodeView extends ConsumerStatefulWidget with WallpaperProfilesTarget {
   final ProxyNode? node;
   final ValueNotifier<bool> ready;
 
@@ -418,7 +418,9 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     );
   }
 
-  Future<void> _handleDelete(ProxyNode node) async {
+  Future<void> handleDelete() async {
+    final node = widget.node;
+    if (node == null) return;
     final res = await globalState.showMessage(
       title: appLocalizations.tip,
       message: TextSpan(
@@ -625,6 +627,19 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
 
   List<Widget> _buildManaged(bool managed) {
     final landing = _role == NodeRole.landing;
+    final ids = {for (final node in _nodes) node.id};
+    final nodeFronts = ref.watch(
+      nodesProvider.select(
+        (nodes) => [
+          for (final node in nodes)
+            if (!ids.contains(node.id) &&
+                !node.isLanding &&
+                node.enable &&
+                node.managedEnable)
+              node.name,
+        ],
+      ),
+    );
     return [
       _buildSwitch(
         title: appLocalizations.applyManaged,
@@ -637,7 +652,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
         _buildCard(
           _BindingEditor(
             binding: _managed,
-            fronts: _regions,
+            fronts: [..._regions, ...nodeFronts],
             groups: _managedGroups,
             tip: appLocalizations.managedNodeTip,
             warning: managed && !_frontUdp
@@ -683,9 +698,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
                   landing: landing,
                   groups: [
                     for (final group in groups)
-                      if (group.type == GroupType.Selector &&
-                          group.name != GroupName.GLOBAL.name)
-                        group.name,
+                      if (group.name != GroupName.GLOBAL.name) group.name,
                   ],
                   onPickFront: _handlePickFront,
                   onChanged: (value) => setState(() => _binding = value),
@@ -744,22 +757,6 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
               ),
             ),
             if (expanded) ..._buildManaged(managed),
-          ],
-          if (widget.node case final node?) ...[
-            const SizedBox(height: 20),
-            Center(
-              child: TextButton.icon(
-                onPressed: () => _handleDelete(node),
-                icon: AppIcon(
-                  Icons.delete_outlined,
-                  color: context.colorScheme.error,
-                ),
-                label: Text(
-                  appLocalizations.delete,
-                  style: TextStyle(color: context.colorScheme.error),
-                ),
-              ),
-            ),
           ],
         ],
       ),

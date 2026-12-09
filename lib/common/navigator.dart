@@ -3,6 +3,7 @@ import 'package:ckbox/common/frame_probe.dart';
 import 'package:ckbox/enum/enum.dart';
 import 'package:ckbox/models/app.dart';
 import 'package:ckbox/state.dart';
+import 'package:ckbox/widgets/wallpaper.dart';
 
 import 'dart:async';
 import 'dart:ui' show FlutterView;
@@ -34,12 +35,14 @@ class BaseNavigator {
     BuildContext context,
     Widget child, {
     bool maintainState = true,
+    bool isSolid = true,
   }) async {
     final navigator = Navigator.of(context);
+    final page = isSolid ? WallpaperPanel(child: child) : child;
     if (globalState.appState.viewMode != ViewMode.mobile) {
       return await navigator.push<T>(
         CommonDesktopRoute(
-          builder: (context) => child,
+          builder: (context) => page,
           maintainState: maintainState,
         ),
       );
@@ -52,11 +55,11 @@ class BaseNavigator {
     return await navigator.push<T>(
       reduceMotion
           ? CommonDesktopRoute(
-              builder: (context) => child,
+              builder: (context) => page,
               maintainState: maintainState,
             )
           : _CleanCupertinoPageRoute(
-              builder: (context) => child,
+              builder: (context) => page,
               maintainState: maintainState,
             ),
     );

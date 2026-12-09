@@ -19,6 +19,7 @@ import (
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
 	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/log"
 )
 
 type PatchHost struct {
@@ -39,6 +40,9 @@ type PatchParams struct {
 	General            json.RawMessage   `json:"general"`
 	GeoXUrl            json.RawMessage   `json:"geox-url"`
 	Hosts              []PatchHost       `json:"hosts"`
+	OverrideDns        bool              `json:"override-dns"`
+	NodeDns            bool              `json:"node-dns"`
+	Dns                json.RawMessage   `json:"dns"`
 	Ntp                json.RawMessage   `json:"ntp"`
 	Sniffer            json.RawMessage   `json:"sniffer"`
 	Experimental       json.RawMessage   `json:"experimental"`
@@ -46,6 +50,8 @@ type PatchParams struct {
 	ProvidersPath      string            `json:"providers-path"`
 	NodeExcludeFilter  string            `json:"node-exclude-filter"`
 	HealthCheckTimeout int               `json:"health-check-timeout"`
+	TestInterval       *int              `json:"test-interval"`
+	TestTolerance      *int              `json:"test-tolerance"`
 	OverrideRules      *PatchRules       `json:"override-rules"`
 	SharedRules        *PatchSharedRules `json:"shared-rules"`
 	PrependRules       []string          `json:"prepend-rules"`
@@ -65,7 +71,7 @@ var ruleSetReference = regexp.MustCompile(`(?i)\bRULE-SET,\s*([^,()\s]+)`)
 
 var patchForAndroid = runtime.GOOS == "android"
 
-var protectedProxyNames = []string{"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS"}
+var protectedProxyNames = []string{"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"}
 
 var ruleActionsWithParams = map[string]bool{
 	"GEOIP": true, "IP-ASN": true, "SRC-IP-ASN": true, "IP-CIDR": true,
@@ -108,7 +114,9 @@ func applyPatch(raw *config.RawConfig, params *PatchParams) (string, error) {
 	patchProviderPaths(raw.ProxyProvider, params.ProvidersPath, "proxies")
 	patchProviderPaths(raw.RuleProvider, params.ProvidersPath, "rules")
 	patchHosts(raw, params.Hosts)
-	patchDns(raw)
+	if err := patchDns(raw, params, defaults); err != nil {
+		return "", err
+	}
 	if !raw.AllowLan {
 		raw.DNS.Listen = loopbackAddress(raw.DNS.Listen)
 	}
@@ -149,10 +157,7 @@ func applyPatch(raw *config.RawConfig, params *PatchParams) (string, error) {
 	patchProxies(raw)
 
 	rules := raw.Rule
-	var overrideSlice []string
-	if params.OverrideRules != nil {
-		overrideSlice = params.OverrideRules.Rules
-	}
+	overrideSlice := resolveOverrideRules(raw, params.OverrideRules)
 	sharedSlice := resolveSharedRules(raw, params.SharedRules)
 	if len(params.PrependRules) > 0 || len(overrideSlice) > 0 || len(sharedSlice) > 0 {
 		merged := make([]string, 0, len(params.PrependRules)+len(overrideSlice)+len(sharedSlice)+len(rules))
@@ -193,7 +198,7 @@ func applyPatch(raw *config.RawConfig, params *PatchParams) (string, error) {
 func patchCkboxRuleSets(raw *config.RawConfig, providersPath string) {
 	names := map[string]bool{}
 	add := func(name string) {
-		if strings.HasSuffix(name, ckboxRuleSetSuffix) {
+		if strings.HasSuffix(name, ckboxRuleSetSuffix) && !strings.Contains(name, ":") {
 			names[name] = true
 		}
 	}
@@ -204,16 +209,26 @@ func patchCkboxRuleSets(raw *config.RawConfig, providersPath string) {
 	}
 	addEntry := func(entry string) {
 		const prefix = "rule-set:"
-		entry = strings.TrimSpace(entry)
-		if len(entry) <= len(prefix) || !strings.EqualFold(entry[:len(prefix)], prefix) {
-			return
-		}
-		for _, name := range strings.Split(entry[len(prefix):], ",") {
-			add(strings.TrimSpace(name))
+		parts := strings.Split(entry, ",")
+		for i, part := range parts {
+			part = strings.TrimSpace(part)
+			if len(part) <= len(prefix) || !strings.EqualFold(part[:len(prefix)], prefix) {
+				continue
+			}
+			add(part[len(prefix):])
+			if i == 0 {
+				for _, name := range parts[1:] {
+					add(strings.TrimSpace(name))
+				}
+				return
+			}
 		}
 	}
 	for _, entry := range raw.DNS.FakeIPFilter {
 		addEntry(entry)
+		for _, match := range ruleSetReference.FindAllStringSubmatch(entry, -1) {
+			add(match[1])
+		}
 	}
 	for _, policy := range []*orderedmap.OrderedMap[string, any]{raw.DNS.NameServerPolicy, raw.DNS.ProxyServerNameserverPolicy} {
 		if policy == nil {
@@ -317,7 +332,23 @@ func loopbackAddress(address string) string {
 	return net.JoinHostPort("127.0.0.1", port)
 }
 
-func patchDns(raw *config.RawConfig) {
+func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawConfig) error {
+	original := raw.DNS
+	if params.OverrideDns || !original.Enable {
+		dns := defaults.DNS
+		if hasPatchValue(params.Dns) {
+			if err := yaml.Unmarshal(params.Dns, &dns); err != nil {
+				return fmt.Errorf("patch dns: %w", err)
+			}
+		}
+		if !params.OverrideDns {
+			dns.Enable = true
+		}
+		raw.DNS = dns
+		if params.OverrideDns && params.NodeDns && original.Enable && dns.Enable {
+			applyNodeDns(raw, &original)
+		}
+	}
 	raw.DNS.FallbackFilter.GeoSite = []string{}
 	raw.DNS.FallbackFilter.Domain = []string{}
 	if !raw.IPv6 {
@@ -325,7 +356,7 @@ func patchDns(raw *config.RawConfig) {
 	}
 
 	if !patchForAndroid {
-		return
+		return nil
 	}
 	listen := raw.DNS.Listen
 	if strings.HasSuffix(listen, ":53") {
@@ -342,6 +373,7 @@ func patchDns(raw *config.RawConfig) {
 	if noProviders && hasLocalNameserver && strings.HasPrefix(listen, "0.0.0.0") {
 		raw.DNS.Listen = "127.0.0.1" + strings.TrimPrefix(listen, "0.0.0.0")
 	}
+	return nil
 }
 
 func groupName(group map[string]any) (string, bool) {
@@ -516,12 +548,26 @@ func patchProxyGroups(raw *config.RawConfig, params *PatchParams) bool {
 	}
 
 	for _, group := range raw.ProxyGroup {
+		if group == nil {
+			continue
+		}
 		switch tolerance := group["tolerance"].(type) {
 		case float64:
 			group["tolerance"] = int(tolerance)
 		case string:
 			if value, err := strconv.Atoi(strings.TrimSpace(tolerance)); err == nil {
 				group["tolerance"] = value
+			}
+		}
+		switch group["type"] {
+		case "url-test":
+			if params.TestTolerance != nil {
+				group["tolerance"] = *params.TestTolerance
+			}
+			fallthrough
+		case "fallback", "load-balance":
+			if params.TestInterval != nil {
+				group["interval"] = *params.TestInterval
 			}
 		}
 	}
@@ -758,10 +804,7 @@ func selectGlobalTarget(groups []map[string]any, rules []string) string {
 	return ""
 }
 
-func resolveSharedRules(raw *config.RawConfig, shared *PatchSharedRules) []string {
-	if shared == nil || len(shared.Rules) == 0 {
-		return nil
-	}
+func ruleTargets(raw *config.RawConfig) map[string]bool {
 	targets := make(map[string]bool, len(protectedProxyNames)+len(raw.Proxy)+len(raw.ProxyGroup))
 	for _, name := range protectedProxyNames {
 		targets[name] = true
@@ -776,18 +819,49 @@ func resolveSharedRules(raw *config.RawConfig, shared *PatchSharedRules) []strin
 			targets[name] = true
 		}
 	}
+	return targets
+}
+
+func hasRuleSource(raw *config.RawConfig, rule parsedRule) bool {
+	switch rule.action {
+	case "SUB-RULE":
+		_, ok := raw.SubRules[rule.subRule]
+		return ok
+	case "RULE-SET":
+		_, ok := raw.RuleProvider[rule.content]
+		return ok
+	default:
+		return true
+	}
+}
+
+func resolveOverrideRules(raw *config.RawConfig, override *PatchRules) []string {
+	if override == nil || len(override.Rules) == 0 {
+		return nil
+	}
+	targets := ruleTargets(raw)
+	rules := make([]string, 0, len(override.Rules))
+	for _, value := range override.Rules {
+		rule := parseRule(value)
+		if !hasRuleSource(raw, rule) || (rule.hasTarget && rule.target != "GLOBAL" && !targets[rule.target]) {
+			log.Warnln("[APP] skip invalid override rule: %s", value)
+			continue
+		}
+		rules = append(rules, value)
+	}
+	return rules
+}
+
+func resolveSharedRules(raw *config.RawConfig, shared *PatchSharedRules) []string {
+	if shared == nil || len(shared.Rules) == 0 {
+		return nil
+	}
+	targets := ruleTargets(raw)
 	rules := make([]string, 0, len(shared.Rules))
 	for _, value := range shared.Rules {
 		rule := parseRule(value)
-		switch rule.action {
-		case "SUB-RULE":
-			if _, ok := raw.SubRules[rule.subRule]; !ok {
-				continue
-			}
-		case "RULE-SET":
-			if _, ok := raw.RuleProvider[rule.content]; !ok {
-				continue
-			}
+		if !hasRuleSource(raw, rule) {
+			continue
 		}
 		if rule.hasTarget && !targets[rule.target] {
 			if !targets[shared.Fallback] {

@@ -56,7 +56,7 @@ Map<int, FoldRange?> foldTopLevelExcept(String content, String key) {
   return folds;
 }
 
-class EditorPage extends ConsumerStatefulWidget {
+class EditorPage extends ConsumerStatefulWidget with WallpaperEditorTarget {
   final String title;
   final String content;
   final String? contentPath;
@@ -696,9 +696,42 @@ class _EditorPageState extends ConsumerState<EditorPage> {
     ];
   }
 
+  Widget _buildTitleField(BuildContext context, bool readOnly) {
+    return TvTextField(
+      focusNode: _titleFocusNode,
+      builder: (tv) => TextField(
+        focusNode: tv.focusNode,
+        readOnly: tv.readOnly,
+        showCursor: tv.showCursor,
+        enabled: widget.titleEditable && !readOnly,
+        controller: _titleController,
+        textInputAction: TextInputAction.next,
+        onSubmitted: (_) {
+          _saveButtonFocusNode.requestFocus();
+        },
+        decoration: InputDecoration(
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          focusedErrorBorder: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: appLocalizations.unnamed,
+        ),
+        style: pageTitleStyle(context),
+        autofocus: false,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isMobileView = ref.watch(isMobileViewProvider);
+    final actionStyle = ref.watch(
+      themeSettingProvider.select((state) => state.actionStyle),
+    );
     _updateStyles(context);
     final readOnly = widget.readOnly || widget.simple;
     final canReplace =
@@ -761,34 +794,9 @@ class _EditorPageState extends ConsumerState<EditorPage> {
           child: CommonScaffold(
             scrollEdgeFade: false,
             appBar: AppBar(
-              title: TvTextField(
-                focusNode: _titleFocusNode,
-                builder: (tv) => TextField(
-                  focusNode: tv.focusNode,
-                  readOnly: tv.readOnly,
-                  showCursor: tv.showCursor,
-                  enabled: widget.titleEditable && !readOnly,
-                  controller: _titleController,
-                  textInputAction: TextInputAction.next,
-                  onSubmitted: (_) {
-                    _saveButtonFocusNode.requestFocus();
-                  },
-                  decoration: InputDecoration(
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    disabledBorder: InputBorder.none,
-                    errorBorder: InputBorder.none,
-                    focusedErrorBorder: InputBorder.none,
-                    contentPadding: EdgeInsets.zero,
-                    hintText: appLocalizations.unnamed,
-                  ),
-                  style: context.textTheme.titleLarge,
-                  autofocus: false,
-                ),
-              ),
-              actions: genActions(context, [
+              leading: genStyledLeading(context, null, actionStyle),
+              title: _buildTitleField(context, readOnly),
+              actions: genStyledActions(context, [
                 if (widget.onSave != null && !readOnly)
                   _wrapTitleController(() {
                     final isNewScript = widget.title.isEmpty;
@@ -867,7 +875,7 @@ class _EditorPageState extends ConsumerState<EditorPage> {
                     ),
                   ),
                 ),
-              ]),
+              ], actionStyle),
             ),
             body: Stack(
               children: [

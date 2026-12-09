@@ -86,7 +86,6 @@ app.*.map.json
 /assets/data/GeoSite.dat
 /assets/data/geoip.metadb
 /assets/data/ASN.mmdb
-/assets/data/zash.zip
 
 # ckbox panel integration local state (never commit credentials)
 /panel_state.json

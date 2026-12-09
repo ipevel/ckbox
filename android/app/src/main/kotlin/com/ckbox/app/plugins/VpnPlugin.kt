@@ -327,6 +327,9 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         if (active != null && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false) {
             return active
         }
+        defaultNetwork?.takeIf {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+        }?.let { return it }
         return getActivePhysicalNetworks().maxByOrNull { network ->
             val caps = cm.getNetworkCapabilities(network) ?: return@maxByOrNull -1
             val index = physicalTransports.indexOfFirst { caps.hasTransport(it.first) }
@@ -407,13 +410,11 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     fun getCurrentDns(): String {
+        val defaultDns = getDefaultPhysicalNetwork()?.let { connectivity?.resolveDns(it) }.orEmpty()
         val dnsSet = when {
+            defaultDns.isNotEmpty() -> defaultDns
             networkDnsMap.isNotEmpty() -> networkDnsMap.values.flatMap { it }
-            else -> {
-                val cm = connectivity
-                val activeNetwork = cm?.activeNetwork
-                activeNetwork?.let { cm.resolveDns(it) } ?: emptyList()
-            }
+            else -> emptyList()
         }.toSet()
         return when {
             dnsSet.isNotEmpty() -> dnsSet.joinToString(",")
@@ -423,9 +424,9 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun getAllNetworksDns(): String {
         return runCatching {
-            connectivity?.allNetworks?.flatMap { network ->
+            getActivePhysicalNetworks().flatMap { network ->
                 connectivity?.resolveDns(network) ?: emptyList()
-            }?.filter { it.isNotBlank() }?.toSet()?.joinToString(",") ?: ""
+            }.filter { it.isNotBlank() }.toSet().joinToString(",")
         }.getOrElse { "" }
     }
 
@@ -520,6 +521,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val changed = defaultNetworkTracked && network != defaultNetwork
         defaultNetwork = network
         defaultNetworkTracked = true
+        onUpdateNetwork()
         if (!changed) return
 
         defaultNetworkChangedAt = SystemClock.elapsedRealtime()

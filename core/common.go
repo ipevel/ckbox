@@ -518,6 +518,7 @@ func setupConfig(params *SetupParams) (global string, err error) {
 	currentRawConfig = residentRawConfig(prepared.rawCfg)
 	geoDataLock.Unlock()
 	currentTunInet6 = prepared.tunInet6
+	rememberGroupNows(nil)
 	hub.ApplyConfig(currentConfig)
 	closeIdleOutbounds(oldProxies, oldProviders)
 	closeStaleWireGuards(oldProxies, oldProviders)

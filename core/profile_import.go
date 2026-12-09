@@ -348,7 +348,14 @@ func validateProfileContent(data []byte, ageSecretKey string) string {
 		age.SetGlobalSecretKeys(ageSecretKey)
 		defer age.SetGlobalSecretKeys()
 	}
-	if _, err := config.Parse(patchYamlShortID(patchJsonSlashEscapes(data))); err != nil {
+	rawCfg, err := config.UnmarshalRawConfig(patchYamlShortID(patchJsonSlashEscapes(data)))
+	if err != nil {
+		return err.Error()
+	}
+	rawCfg.ExternalUI = ""
+	rawCfg.ExternalUIURL = ""
+	rawCfg.ExternalUIName = ""
+	if _, err := config.ParseRawConfig(rawCfg); err != nil {
 		return err.Error()
 	}
 	return ""

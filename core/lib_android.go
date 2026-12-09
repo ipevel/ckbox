@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/process"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/dns"
@@ -118,6 +119,7 @@ func handleStopTun() {
 		handler.close()
 	}
 	toolbox.FlushTrafficStats()
+	cachefile.FlushPendingFakeIP()
 }
 
 func handleStartTun(fd int, callback unsafe.Pointer) bool {

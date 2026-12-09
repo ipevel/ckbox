@@ -245,7 +245,7 @@ return $default(_that.isInit,_that.backBlock,_that.pageLabel,_that.packages,_tha
 
 class _AppState implements AppState {
   const _AppState({this.isInit = false, this.backBlock = false, this.pageLabel = PageLabel.dashboard,  List<Package> packages = const [], this.sortNum = 0, required this.viewSize,  DelayMap delayMap = const {},  List<Group> groups = const [], this.checkIpNum = 0, required this.brightness, this.runTime,  List<ExternalProvider> providers = const [], this.localNetwork, required this.requests, required this.version, required this.logs, required this.traffics, required this.totalTraffic, this.realTunEnable = false, this.loading = false, required this.systemUiOverlayStyle}): _packages = packages,_delayMap = delayMap,_groups = groups,_providers = providers;
-
+  
 
 @override@JsonKey() final  bool isInit;
 @override@JsonKey() final  bool backBlock;
@@ -588,7 +588,7 @@ return $default(_that.tagName,_that.status,_that.progress,_that.filePath);case _
 
 class _AppUpdate implements AppUpdate {
   const _AppUpdate({required this.tagName, this.status = AppUpdateStatus.available, this.progress = 0, this.filePath});
-
+  
 
 @override final  String tagName;
 @override@JsonKey() final  AppUpdateStatus status;

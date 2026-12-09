@@ -13,7 +13,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'common.dart';
 
-class MrsLookupPage extends ConsumerStatefulWidget {
+class MrsLookupPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
   final String? initialQuery;
 
   const MrsLookupPage({super.key, this.initialQuery});
