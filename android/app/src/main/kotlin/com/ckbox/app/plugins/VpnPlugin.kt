@@ -9,12 +9,15 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TelephonyNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import android.widget.Toast
 import androidx.core.content.getSystemService
 import com.ckbox.app.CkboxApplication
@@ -81,6 +84,8 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     @Volatile
     private var quickResponseAt = 0L
     private var lastDns = ""
+    private var lastNetworkKey = ""
+    private val networkUpdateLock = Any()
 
     val networks: MutableSet<Network> = Collections.newSetFromMap(ConcurrentHashMap())
 
@@ -371,28 +376,64 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             this.ckboxService = null
         }
         this.options = options
-        when (options.enable) {
-            true -> handleStartVpn()
-            false -> handleStartService()
-        }
+        handleStartService()
         return true
-    }
-
-    private fun handleStartVpn() {
-        GlobalState.getCurrentAppPlugin()?.requestVpnPermission {
-            handleStartService()
-        }
     }
 
     fun requestGc() {
         invokeDart("gc")
     }
 
-    fun onUpdateNetwork() {
+    fun onUpdateNetwork() = synchronized(networkUpdateLock) {
         val dns = getCurrentDns()
-        if (dns == lastDns) return
-        lastDns = dns
-        invokeDart("dnsChanged", dns)
+        if (dns != lastDns) {
+            lastDns = dns
+            invokeDart("dnsChanged", dns)
+        }
+        val key = getNetworkKey()
+        if (key != lastNetworkKey) {
+            lastNetworkKey = key
+            invokeDart("networkKeyChanged", key)
+        }
+    }
+
+    private fun getNetworkKey(): String = runCatching {
+        val cm = connectivity ?: return ""
+        val network = getDefaultPhysicalNetwork() ?: return ""
+        val caps = cm.getNetworkCapabilities(network)
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) {
+            val operator = getCellularOperator(caps)
+            return if (operator.isEmpty()) "" else "cell:$operator"
+        }
+        val link = cm.getLinkProperties(network) ?: return ""
+        val gateway = link.routes
+            .filter { it.isDefaultRoute() }
+            .mapNotNull { it.gateway }
+            .firstOrNull { it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress }
+            ?.hostAddress
+        if (!gateway.isNullOrEmpty()) return "gw:$gateway"
+        val dns = link.dnsServers.mapNotNull { it.hostAddress }.sorted()
+        if (dns.isEmpty()) "" else "dns:${dns.joinToString(",")}"
+    }.getOrElse {
+        android.util.Log.e("VpnPlugin", "getNetworkKey error: ${it.message}")
+        ""
+    }
+
+    private fun getCellularOperator(caps: NetworkCapabilities): String {
+        val telephony = CkboxApplication.getAppContext().getSystemService<TelephonyManager>() ?: return ""
+        val specified = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+                ?.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID }
+        } else {
+            null
+        }
+        val subscriptionId = specified ?: SubscriptionManager.getDefaultDataSubscriptionId()
+        val manager = if (subscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            telephony
+        } else {
+            telephony.createForSubscriptionId(subscriptionId)
+        }
+        return manager.networkOperator.orEmpty().ifEmpty { manager.simOperator.orEmpty() }
     }
 
     fun notifyScreenStateChanged(isOn: Boolean) {
@@ -678,21 +719,6 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         
         scope.launch {
             try {
-                if (options?.enable == true) {
-                    val prepareIntent = try {
-                        android.net.VpnService.prepare(CkboxApplication.getAppContext())
-                    } catch (e: Exception) {
-                        null
-                    }
-
-                    if (prepareIntent != null) {
-                        ServicePlugin.appWarn("VpnPlugin", "VPN permission required")
-                        GlobalState.updateRunState(RunState.STOP)
-                        ServicePlugin.notifyVpnStartFailed()
-                        return@launch
-                    }
-                }
-
                 val currentOptions = options
                 var wasSmartStopped = false
                 val startAllowed = GlobalState.runLock.withLock {
@@ -716,7 +742,12 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
                 if (!startAllowed || currentOptions == null) return@launch
 
-                performStartCore(currentOptions, retry = true, notifyOnFailure = true)
+                val started = performStartCore(
+                    currentOptions,
+                    retry = true,
+                    notifyOnFailure = true,
+                )
+                if (!started) return@launch
                 requestSmartAutoStopCheck()
                 if (wasSmartStopped) {
                     ServicePlugin.notifyNetworkChanged()
@@ -731,14 +762,59 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private suspend fun performStartCore(
         currentOptions: VpnOptions,
         retry: Boolean,
-        notifyOnFailure: Boolean
-    ) {
+        notifyOnFailure: Boolean,
+    ): Boolean {
         resumeCore()
         var fd: Int? = 0
         try {
             fd = ckboxService?.start(currentOptions)
         } catch (e: Exception) {
             android.util.Log.e("VpnPlugin", "First start attempt failed: ${e.message}")
+        }
+
+        if (currentOptions.enable && (fd == null || fd <= 0)) {
+            val prepareIntent = runCatching {
+                android.net.VpnService.prepare(CkboxApplication.getAppContext())
+            }.getOrNull()
+            if (prepareIntent != null) {
+                var wasBound = false
+                val shouldHandle = GlobalState.runLock.withLock {
+                    if (GlobalState.currentRunState != RunState.START) {
+                        false
+                    } else {
+                        GlobalState.updateRunState(RunState.STOP)
+                        wasBound = isBind
+                        isBind = false
+                        ckboxService = null
+                        true
+                    }
+                }
+                if (wasBound) {
+                    runCatching {
+                        CkboxApplication.getAppContext().unbindService(connection)
+                    }.onFailure {
+                        android.util.Log.e("VpnPlugin", "unbindService error: ${it.message}")
+                    }
+                }
+                if (!shouldHandle) return false
+                val appPlugin = if (notifyOnFailure) GlobalState.getCurrentAppPlugin() else null
+                if (appPlugin != null) {
+                    withContext(Dispatchers.Main) {
+                        appPlugin.requestVpnPermission {
+                            val granted = runCatching {
+                                android.net.VpnService.prepare(CkboxApplication.getAppContext())
+                            }.getOrNull() == null
+                            if (granted) handleStartService() else ServicePlugin.notifyVpnStartFailed()
+                        }
+                    }
+                    return false
+                }
+                ServicePlugin.appWarn("VpnPlugin", "VPN permission required")
+                if (notifyOnFailure) {
+                    ServicePlugin.notifyVpnStartFailed()
+                }
+                return false
+            }
         }
 
         if (fd == null || (currentOptions.enable && fd <= 0)) {
@@ -759,7 +835,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             if (notifyOnFailure) {
                 ServicePlugin.notifyVpnStartFailed()
             }
-            return
+            return false
         }
 
         val canStart = GlobalState.runLock.withLock {
@@ -768,7 +844,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 false
             } else true
         }
-        if (!canStart) return
+        if (!canStart) return false
 
         tunStartedAt = SystemClock.elapsedRealtime()
         val tunStarted = com.ckbox.app.core.Core.startTun(
@@ -782,7 +858,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             if (notifyOnFailure) {
                 ServicePlugin.notifyVpnStartFailed()
             }
-            return
+            return false
         }
 
         GlobalState.runLock.withLock {
@@ -802,6 +878,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
         }
         onUpdateNetwork()
+        return true
     }
 
     private fun startStickyService() {

@@ -6,7 +6,7 @@ import 'package:ckbox/models/models.dart';
 import 'package:ckbox/providers/providers.dart';
 import 'package:ckbox/state.dart';
 import 'package:ckbox/views/profiles/managed_options.dart';
-import 'package:ckbox/views/profiles/scripts.dart'
+import 'package:ckbox/views/profiles/script_options.dart'
     show processScriptOptions, showScriptCustomOptions;
 import 'package:ckbox/widgets/widgets.dart';
 import 'package:flutter/foundation.dart';
@@ -583,7 +583,7 @@ class _MergeProfileViewState extends ConsumerState<MergeProfileView> {
         ? null
         : processScriptOptions(customData, custom).options;
     String labelOf(String id) => id == managedScriptId
-        ? appLocalizations.builtInManagedMode
+        ? appLocalizations.managedMode
         : scriptProps.findScript(id)?.label ?? id;
     final defaults = _defaults;
     final enabled = defaults?.entries

@@ -98,8 +98,6 @@ class Service {
     );
   }
 
-  Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
-
   Future<bool?> reconnectIpc() =>
       methodChannel.invokeMethod<bool>('reconnectIpc');
 }

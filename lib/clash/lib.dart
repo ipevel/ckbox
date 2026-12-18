@@ -125,13 +125,6 @@ class ClashLib extends ClashHandlerInterface with AndroidClashInterface {
     return null;
   }
 
-  // @override
-  // Future<bool> stopTun() {
-  //   return invoke<bool>(
-  //     method: ActionMethod.stopTun,
-  //   );
-  // }
-
   @override
   Future<AndroidVpnOptions?> getAndroidVpnOptions() async {
     final res = await invoke<String>(method: ActionMethod.getAndroidVpnOptions);
@@ -204,6 +197,9 @@ class ClashLibHandler {
     String output, {
     String? ageSecretKey,
     String? providersPath,
+    bool refresh = false,
+    bool nodeDns = false,
+    List<Map<String, dynamic>> nodes = const [],
   }) async {
     final action = Action(
       id: '${ActionMethod.exportConfig.name}#${utils.id}',
@@ -214,6 +210,9 @@ class ClashLibHandler {
         'output': output,
         'expand-providers': providersPath != null,
         'providers-path': providersPath ?? '',
+        'refresh': refresh,
+        'node-dns': nodeDns,
+        'nodes': nodes,
       }),
     );
     final result = decodeActionResult(await invokeAction(json.encode(action)))
@@ -234,6 +233,12 @@ class ClashLibHandler {
     final dnsChar = dns.toNativeUtf8().cast<Char>();
     clashFFI.updateDns(dnsChar);
     malloc.free(dnsChar);
+  }
+
+  void updateNetworkKey(String key) {
+    final keyChar = key.toNativeUtf8().cast<Char>();
+    clashFFI.updateNetworkKey(keyChar);
+    malloc.free(keyChar);
   }
 
   void setState(CoreState state) {
@@ -297,6 +302,8 @@ class ClashLibHandler {
     String? ageSecretKey,
     List<String> disabledGroups = const [],
     bool snippet = false,
+    bool count = false,
+    String providersPath = '',
   }) async {
     final path = await appPath.getProfilePath(id);
     final params = {
@@ -304,6 +311,8 @@ class ClashLibHandler {
       'age-secret-key': ageSecretKey ?? '',
       'disabled-groups': disabledGroups,
       'snippet': snippet,
+      'count': count,
+      'providers-path': providersPath,
     };
     return using((arena) {
       final pathChar = json

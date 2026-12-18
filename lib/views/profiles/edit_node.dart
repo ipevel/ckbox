@@ -13,7 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'nodes.dart';
-import 'scripts.dart';
+import 'script_options.dart';
 
 const _udpTransportTypes = {
   'wireguard',
@@ -28,12 +28,16 @@ const _unpickableGroups = {'自动选择', managedAnchorGroup};
 class _Pick extends StatelessWidget {
   final String label;
   final bool selected;
+  final bool exclusive;
+  final bool checkable;
   final VoidCallback onTap;
 
   const _Pick({
     required this.label,
     required this.selected,
     required this.onTap,
+    this.exclusive = false,
+    this.checkable = true,
   });
 
   @override
@@ -47,12 +51,17 @@ class _Pick extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          child: EmojiText(
-            label,
-            style: context.textTheme.labelLarge?.copyWith(
-              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+        child: Semantics(
+          button: !checkable,
+          checked: checkable ? selected : null,
+          inMutuallyExclusiveGroup: exclusive,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            child: EmojiText(
+              label,
+              style: context.textTheme.labelLarge?.copyWith(
+                color: selected ? scheme.primary : scheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -148,6 +157,7 @@ class _BindingEditor extends StatelessWidget {
                 _Pick(
                   label: name,
                   selected: front == name,
+                  exclusive: true,
                   onTap: () => onChanged(
                     binding.copyWith(
                       front: name,
@@ -162,6 +172,7 @@ class _BindingEditor extends StatelessWidget {
                 _Pick(
                   label: appLocalizations.chooseFront,
                   selected: false,
+                  checkable: false,
                   onTap: onPickFront,
                 ),
             ],
@@ -216,6 +227,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
   late bool _managedEnable = _initial.managedEnable;
   late NodeBinding _managed = _initial.managed;
   late NodeBinding? _binding;
+  late final bool _scripted;
   bool _managedExpanded = false;
   bool _frontUdp = true;
   String? _udpFront;
@@ -232,7 +244,12 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     super.initState();
     final profile = ref.read(currentProfileProvider);
     final managed = profile == null || profile.isManaged;
-    _binding = managed ? null : _initial.bindings[profile.id];
+    _scripted = !managed && globalState.nodesScripted(profile);
+    _binding = managed
+        ? null
+        : _scripted
+        ? (_initial.scriptEnable ? _initial.script : null)
+        : _initial.bindings[profile.id];
     unawaited(_loadManaged());
     unawaited(_syncFrontUdp());
     ref.listenManual(
@@ -358,7 +375,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
         orElse: () => node,
       );
       final bindings = {...latest.bindings};
-      if (profile != null && !profile.isManaged) {
+      if (profile != null && !profile.isManaged && !_scripted) {
         if (_binding case final binding?) {
           bindings[profile.id] = binding;
         } else {
@@ -369,6 +386,8 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
         role: _role,
         managedEnable: _managedEnable,
         managed: _managed,
+        scriptEnable: _scripted ? _binding != null : latest.scriptEnable,
+        script: _scripted ? _binding ?? latest.script : latest.script,
         bindings: bindings,
       );
       if (saved) {
@@ -673,7 +692,9 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     return [
       _buildSwitch(
         title: appLocalizations.injectNode,
-        subtitle: appLocalizations.injectNodeDesc,
+        subtitle: _scripted
+            ? appLocalizations.injectNodeGlobalDesc
+            : appLocalizations.injectNodeDesc,
         value: binding != null,
         onChanged: (value) => setState(() {
           _binding = value ? const NodeBinding() : null;

@@ -247,6 +247,9 @@ Future<void> _service(List<String> flags) async {
         onDnsChanged: (String dns) {
           clashLibHandler.updateDns(dns);
         },
+        onNetworkKeyChanged: (String key) {
+          clashLibHandler.updateNetworkKey(key);
+        },
         onNetworkChanged: checkSmartAutoStop,
       ),
     );
@@ -337,10 +340,12 @@ class _TileListenerWithService with TileListener {
 @immutable
 class _VpnListenerWithService with VpnListener {
   final Function(String dns) _onDnsChanged;
+  final Function(String key) _onNetworkKeyChanged;
   final Function(bool defaultChanged) _onNetworkChanged;
 
   const _VpnListenerWithService({
     required this._onDnsChanged,
+    required this._onNetworkKeyChanged,
     required this._onNetworkChanged,
   });
 
@@ -348,6 +353,12 @@ class _VpnListenerWithService with VpnListener {
   void onDnsChanged(String dns) {
     super.onDnsChanged(dns);
     _onDnsChanged(dns);
+  }
+
+  @override
+  void onNetworkKeyChanged(String key) {
+    super.onNetworkKeyChanged(key);
+    _onNetworkKeyChanged(key);
   }
 
   @override

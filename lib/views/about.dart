@@ -150,7 +150,7 @@ class _BuildTagsHint extends StatelessWidget {
           context.showNotifier('Built with $_buildTags'),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Icon(
+        child: AppIcon(
           Icons.error_outline,
           size: 16,
           color: context.colorScheme.onSurfaceVariant,

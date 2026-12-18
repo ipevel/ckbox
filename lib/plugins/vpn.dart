@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 abstract mixin class VpnListener {
   void onDnsChanged(String dns) {}
 
+  void onNetworkKeyChanged(String key) {}
+
   void onScreenStateChanged(bool isOn) {}
 
   void onNetworkChanged(bool defaultChanged) {}
@@ -33,6 +35,11 @@ class Vpn {
         case 'dnsChanged':
           for (final listener in _listeners) {
             listener.onDnsChanged(call.arguments as String);
+          }
+          break;
+        case 'networkKeyChanged':
+          for (final listener in _listeners) {
+            listener.onNetworkKeyChanged(call.arguments as String);
           }
           break;
         case 'screenStateChanged':
