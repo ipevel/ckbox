@@ -19,6 +19,7 @@ import 'package:ckbox/views/config/sniffer.dart';
 import 'package:ckbox/views/config/tunnel.dart';
 import 'package:ckbox/views/connection/connections.dart';
 import 'package:ckbox/views/hotkey.dart';
+import 'package:ckbox/views/logs.dart';
 import 'package:ckbox/views/other_setting.dart';
 import 'package:ckbox/views/profiles/scripts.dart';
 import 'package:ckbox/views/resources.dart';
@@ -192,6 +193,9 @@ class _ToolViewState extends ConsumerState<ToolsView> {
   Widget _buildNavigationPage(NavigationItem navigationItem) {
     if (navigationItem.label == PageLabel.connections) {
       return const ConnectionsView(respectCurrentPage: false);
+    }
+    if (navigationItem.label == PageLabel.logs) {
+      return const LogsView(respectCurrentPage: false);
     }
     return navigationItem.builder(context);
   }

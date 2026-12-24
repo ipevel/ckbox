@@ -123,14 +123,11 @@ class _ProfilesViewState extends ConsumerState<ProfilesView>
   Future<void> _handleDeleteNodes() async {
     final selected = _selectedNodes;
     if (selected == null || selected.isEmpty) return;
-    final res = await globalState.showMessage(
-      title: appLocalizations.tip,
-      message: TextSpan(
-        text: appLocalizations.deleteMultipTip(appLocalizations.node),
-      ),
+    final deleted = await globalState.appController.deleteNodes(
+      selected,
+      message: appLocalizations.deleteMultipTip(appLocalizations.node),
     );
-    if (res != true || !mounted) return;
-    ref.read(nodesProvider.notifier).removeAll(selected);
+    if (!deleted || !mounted) return;
     setState(() => _selectedNodes = null);
   }
 
@@ -632,11 +629,14 @@ class _ProfilesViewState extends ConsumerState<ProfilesView>
         final topLevel =
             matches?.length ??
             profiles.where((profile) => !folded.contains(profile.id)).length;
-        final columns = system.isAndroid
+        final roomyColumns = ref.watch(
+          viewWidthProvider.select(utils.getProfilesRoomyColumns),
+        );
+        final columns = isMobileView
             ? 1
-            : topLevel < profilesSelectorState.columns
-            ? topLevel
-            : profilesSelectorState.columns;
+            : system.isAndroid
+            ? roomyColumns
+            : topLevel.clamp(roomyColumns, profilesSelectorState.columns);
         final currentProfileId = profilesSelectorState.currentProfileId;
         final items = matches == null
             ? _buildGridItems(profiles, currentProfileId, columns, folded)
@@ -658,7 +658,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView>
               right: 16,
               top: 16 + rise,
               bottom:
-                  (topLevel % columns == 0 ? 88 : 16) +
+                  (folded.isNotEmpty || topLevel % columns == 0 ? 88 : 16) +
                   (isMobileView
                       ? getFloatingBottomBarReserveHeight(context)
                       : 0),

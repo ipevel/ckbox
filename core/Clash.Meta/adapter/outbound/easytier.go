@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/component/easytier"
@@ -51,6 +52,7 @@ type EasyTier struct {
 	host       *corehost.Host
 	instance   *corehost.Instance
 	unregister func()
+	usage      atomic.Pointer[easyTierUsage]
 }
 
 type EasyTierOption struct {
@@ -233,6 +235,7 @@ func (e *EasyTier) loop() {
 		if err != nil {
 			log.Warnln("[EasyTier](%s) start failed: %v; retry in %s", e.Name(), err, backoff)
 			_ = e.shutdown()
+			e.finishUsage()
 			timer := time.NewTimer(backoff)
 			select {
 			case <-e.ctx.Done():
@@ -249,12 +252,19 @@ func (e *EasyTier) loop() {
 			continue
 		}
 		backoff = easyTierMinBackoff
+		e.replaceUsage(newEasyTierUsage())
 		e.signalReady()
 		reason := e.serve()
 		_ = e.shutdown()
 		if e.ctx.Err() != nil {
+			e.finishUsage()
 			return
 		}
+		if reason == easyTierReclaimReason {
+			log.Infoln("[EasyTier](%s) restarting after idle to release memory", e.Name())
+			continue
+		}
+		e.finishUsage()
 		e.startMu.Lock()
 		closed = e.closed
 		e.startMu.Unlock()
@@ -349,6 +359,8 @@ func (e *EasyTier) serve() string {
 	// Manual connectors retry inside core (reconnect_interval, default 1s).
 	// Events() is best-effort: a full host queue drops the event and does not
 	// stall the guest. Drain it for logs; recreate only when the stream closes.
+	reclaim, stopReclaim := e.reclaimTick()
+	defer stopReclaim()
 	events := instance.Events()
 	if events == nil {
 		if err := instance.Wait(e.ctx); err != nil && e.ctx.Err() == nil {
@@ -360,6 +372,10 @@ func (e *EasyTier) serve() string {
 		select {
 		case <-e.ctx.Done():
 			return ""
+		case now := <-reclaim:
+			if u := e.usage.Load(); u != nil && u.beginReclaim(now) {
+				return easyTierReclaimReason
+			}
 		case event, ok := <-events:
 			if !ok {
 				return "instance stopped"
@@ -442,9 +458,15 @@ func (e *EasyTier) resolveIPv4(ctx context.Context, host string) (netip.Addr, er
 }
 
 func (e *EasyTier) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
-	if err = e.ensureStarted(ctx); err != nil {
+	release, err := e.acquireUse(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil && release != nil {
+			release()
+		}
+	}()
 	host := metadata.Host
 	if host == "" && metadata.DstIP.IsValid() {
 		host = metadata.DstIP.String()
@@ -465,13 +487,19 @@ func (e *EasyTier) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.C
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, e), nil
+	return wrapEasyTierConn(NewConn(conn, e), release), nil
 }
 
 func (e *EasyTier) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {
-	if err = e.ensureStarted(ctx); err != nil {
+	release, err := e.acquireUse(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil && release != nil {
+			release()
+		}
+	}()
 	if err = e.ResolveUDP(ctx, metadata); err != nil {
 		return nil, err
 	}
@@ -486,7 +514,7 @@ func (e *EasyTier) ListenPacketContext(ctx context.Context, metadata *C.Metadata
 	if pc == nil {
 		return nil, errors.New("packetConn is nil")
 	}
-	return NewPacketConn(pc, e), nil
+	return wrapEasyTierPacketConn(NewPacketConn(pc, e), release), nil
 }
 
 func (e *EasyTier) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
@@ -516,6 +544,7 @@ func (e *EasyTier) IsL3Protocol(*C.Metadata) bool {
 
 func (e *EasyTier) Close() error {
 	e.cancel()
+	e.finishUsage()
 	if e.unregister != nil {
 		e.unregister()
 	}

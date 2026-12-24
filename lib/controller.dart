@@ -13,6 +13,7 @@ import 'package:ckbox/plugins/app.dart';
 import 'package:ckbox/plugins/service.dart' as vpn_service;
 import 'package:ckbox/providers/providers.dart';
 import 'package:ckbox/state.dart';
+import 'package:ckbox/widgets/app_update_dialog.dart';
 import 'package:ckbox/widgets/dialog.dart';
 import 'package:ckbox/widgets/input.dart';
 import 'package:collection/collection.dart';
@@ -31,9 +32,14 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:yaml/yaml.dart';
 
 import 'common/archive.dart'
-    show BackupPasswordException, decodeBackupArchive, restoreBackupFiles;
+    show
+        BackupPasswordException,
+        createRestoreStaging,
+        decodeBackupArchive,
+        restoreBackupFiles;
 import 'common/common.dart';
 import 'common/dav_client.dart';
+import 'common/network_matcher.dart';
 import 'common/profile_recovery.dart';
 import 'models/models.dart';
 import 'views/profiles/add_rule_dialog.dart';
@@ -106,10 +112,17 @@ class AppController {
   DateTime _lastModeChangeTime = DateTime.fromMillisecondsSinceEpoch(0);
   Mode? _appliedMode;
   bool _downloadWatched = false;
+  bool _isUpdateDialogOpen = false;
+  bool _isUpdateChecked = false;
+  Timer? _updateCheckTimer;
   bool _resumeAfterInstall = false;
   Future<void>? _initCoreFuture;
 
   AppController(this.context, WidgetRef ref) : _ref = ref;
+
+  bool get shouldCorePushForeground =>
+      !globalState.backgroundMode.value ||
+      (system.isDesktop && _ref.read(vpnSettingProvider).trayEnhancement);
 
   bool get _closeConnectionsOnSwitch => system.isAndroid
       ? _ref.read(vpnSettingProvider).quickResponse
@@ -266,6 +279,7 @@ class AppController {
       if (globalState.isStart && !_ref.read(runTimeProvider.notifier).isStart) {
         _ref.read(runTimeProvider.notifier).value = 0;
       }
+      if (globalState.isStart) _scheduleUpdateCheck();
       unawaited(_autoDownloadAppUpdate());
     } else {
       await globalState.handleStop();
@@ -677,6 +691,7 @@ class AppController {
         if (!isInit) {
           await clashCore.init();
           await clashCore.setState(globalState.getCoreState());
+          clashCore.setForeground(shouldCorePushForeground);
         }
       } finally {
         _initCoreFuture = null;

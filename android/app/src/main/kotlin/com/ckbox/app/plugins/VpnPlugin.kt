@@ -34,6 +34,7 @@ import com.ckbox.app.modules.SuspendModule
 import com.ckbox.app.services.BaseServiceInterface
 import com.ckbox.app.services.CkboxService
 import com.ckbox.app.services.CkboxVpnService
+import com.ckbox.app.services.UnderlyingNetworkMode
 import com.google.gson.Gson
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
@@ -72,9 +73,12 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private val uidPageNameMap = ConcurrentHashMap<Int, String>()
     private var suspendModule: SuspendModule? = null
 
+    private const val OFFLINE_UNDERLYING_DEBOUNCE_MS = 3_000L
+
     private var speedTickerJob: Job? = null
     private val speedTickerLock = Any()
 
+    @Volatile
     private var defaultNetwork: Network? = null
     private var defaultNetworkTracked = false
     @Volatile
@@ -86,6 +90,8 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var lastDns = ""
     private var lastNetworkKey = ""
     private val networkUpdateLock = Any()
+    private val underlyingSyncLock = Any()
+    private var offlineUnderlyingJob: Job? = null
 
     val networks: MutableSet<Network> = Collections.newSetFromMap(ConcurrentHashMap())
 
@@ -370,7 +376,124 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         emptyMap()
     }
 
+    private fun isPhysicalInternetCapabilities(caps: NetworkCapabilities?): Boolean =
+        caps != null &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+
+    private fun getPhysicalUpstreamNetworks(exclude: Network? = null): Set<Network> {
+        val cm = connectivity ?: return emptySet()
+        val matches: (Network) -> Boolean = { net ->
+            net != exclude && isPhysicalInternetCapabilities(cm.getNetworkCapabilities(net))
+        }
+
+        val tracked = networks.filterTo(LinkedHashSet(), matches)
+        if (tracked.isNotEmpty()) return tracked
+
+        @Suppress("DEPRECATION")
+        val all = runCatching { cm.allNetworks }.getOrNull()
+            ?.filterTo(LinkedHashSet(), matches)
+            .orEmpty()
+        if (all.isNotEmpty()) return all
+
+        return cm.activeNetwork?.takeIf(matches)?.let(::setOf) ?: emptySet()
+    }
+
+    private fun getDefaultPhysicalUpstreamNetwork(exclude: Network? = null): Network? {
+        val cm = connectivity ?: return null
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        if (active != null && active != exclude && isPhysicalInternetCapabilities(activeCaps)) {
+            return active
+        }
+        defaultNetwork?.takeIf {
+            it != exclude && isPhysicalInternetCapabilities(cm.getNetworkCapabilities(it))
+        }?.let { return it }
+        return getPhysicalUpstreamNetworks(exclude).maxByOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@maxByOrNull -1
+            val index = physicalTransports.indexOfFirst { caps.hasTransport(it.first) }
+            var score = if (index < 0) 0 else physicalTransports.size - index
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 4
+            if (index >= 0 && activeCaps?.hasTransport(physicalTransports[index].first) == true) score += 8
+            score
+        }
+    }
+
+    private fun resolveOnlineUnderlyingMode(upstream: Network): UnderlyingNetworkMode =
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
+            UnderlyingNetworkMode.Explicit(upstream)
+        } else {
+            UnderlyingNetworkMode.FollowSystemDefault
+        }
+
+    internal fun initialUnderlyingNetworkMode(): UnderlyingNetworkMode {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.P) {
+            return UnderlyingNetworkMode.FollowSystemDefault
+        }
+        val upstream = getDefaultPhysicalUpstreamNetwork()
+        return if (upstream != null) {
+            UnderlyingNetworkMode.Explicit(upstream)
+        } else {
+            UnderlyingNetworkMode.FollowSystemDefault
+        }
+    }
+
+    private fun activeVpnService(): CkboxVpnService? {
+        if (GlobalState.currentRunState != RunState.START || GlobalState.isSmartStopped) return null
+        return ckboxService as? CkboxVpnService
+    }
+
+    private fun cancelOfflineUnderlyingCheck() {
+        synchronized(underlyingSyncLock) {
+            offlineUnderlyingJob?.cancel()
+            offlineUnderlyingJob = null
+        }
+    }
+
+    private fun syncUnderlyingNetworks(
+        availableNetwork: Network? = null,
+        lostNetwork: Network? = null,
+    ) {
+        synchronized(underlyingSyncLock) {
+            val vpnService = activeVpnService()
+            if (vpnService == null) {
+                offlineUnderlyingJob?.cancel()
+                offlineUnderlyingJob = null
+                return
+            }
+
+            val upstream = getDefaultPhysicalUpstreamNetwork(exclude = lostNetwork)
+                ?: availableNetwork?.takeIf { it != lostNetwork }
+            if (upstream != null) {
+                offlineUnderlyingJob?.cancel()
+                offlineUnderlyingJob = null
+                vpnService.applyUnderlyingNetworkMode(resolveOnlineUnderlyingMode(upstream))
+                return
+            }
+
+            if (offlineUnderlyingJob?.isActive == true) return
+            offlineUnderlyingJob = scope.launch {
+                delay(OFFLINE_UNDERLYING_DEBOUNCE_MS)
+                synchronized(underlyingSyncLock) {
+                    if (!isActive) return@launch
+                    offlineUnderlyingJob = null
+                    val activeService = activeVpnService() ?: return@launch
+                    val currentUpstream = getDefaultPhysicalUpstreamNetwork()
+                    val targetMode = if (currentUpstream != null) {
+                        resolveOnlineUnderlyingMode(currentUpstream)
+                    } else {
+                        UnderlyingNetworkMode.Offline
+                    }
+                    activeService.applyUnderlyingNetworkMode(targetMode)
+                }
+            }
+        }
+    }
+
     fun handleStart(options: VpnOptions): Boolean {
+        registerNetworkCallback()
         onUpdateNetwork()
         if (options.enable != this.options?.enable) {
             this.ckboxService = null
@@ -476,6 +599,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             networks.add(network)
+            syncUnderlyingNetworks(availableNetwork = network)
             invokeDart("networkChanged")
         }
 
@@ -483,6 +607,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             networks.remove(network)
             networkDnsMap.remove(network)
             onUpdateNetwork()
+            syncUnderlyingNetworks(lostNetwork = network)
             invokeDart("networkChanged")
         }
 
@@ -506,6 +631,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
         override fun onLost(network: Network) {
             if (network == defaultNetwork) defaultNetwork = null
+            syncUnderlyingNetworks(lostNetwork = network)
         }
     }
 
@@ -544,6 +670,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun unRegisterNetworkCallback() {
         if (!networkCallbackRegistered.compareAndSet(true, false)) return
+        cancelOfflineUnderlyingCheck()
         runCatching {
             connectivity?.unregisterNetworkCallback(defaultNetworkCallback)
         }
@@ -552,6 +679,8 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }.onFailure {
             android.util.Log.e("VpnPlugin", "Failed to unregister network callback: ${it.message}")
         }.also {
+            defaultNetwork = null
+            defaultNetworkTracked = false
             networks.clear()
             networkDnsMap.clear()
             onUpdateNetwork()
@@ -563,6 +692,10 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         defaultNetwork = network
         defaultNetworkTracked = true
         onUpdateNetwork()
+        val physicalAvailable = network.takeIf {
+            isPhysicalInternetCapabilities(connectivity?.getNetworkCapabilities(it))
+        }
+        syncUnderlyingNetworks(availableNetwork = physicalAvailable)
         if (!changed) return
 
         defaultNetworkChangedAt = SystemClock.elapsedRealtime()
@@ -878,6 +1011,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
         }
         onUpdateNetwork()
+        syncUnderlyingNetworks()
         return true
     }
 
@@ -954,9 +1088,11 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
 
         stopSpeedTicker()
+        cancelOfflineUnderlyingCheck()
         suspendModule?.uninstall()
         suspendModule = null
         Core.stopTun()
+        (serviceRef as? CkboxVpnService)?.clearEstablishedState()
         serviceRef?.stop()
 
         runCatching {
@@ -999,9 +1135,11 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             GlobalState.isSmartStopped = true
         }
         stopSpeedTicker()
+        cancelOfflineUnderlyingCheck()
         suspendModule?.uninstall()
         suspendModule = null
         Core.stopTun()
+        (ckboxService as? CkboxVpnService)?.clearEstablishedState()
         Core.suspended(true)
         (ckboxService as? CkboxService)?.resetNotificationBuilder()
         (ckboxService as? CkboxVpnService)?.resetNotificationBuilder()
@@ -1015,6 +1153,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     fun handleSmartResume(options: VpnOptions): Boolean {
+        registerNetworkCallback()
         scope.launch {
             val startAllowed = GlobalState.runLock.withLock {
                 if (GlobalState.currentRunState == RunState.START) return@withLock false

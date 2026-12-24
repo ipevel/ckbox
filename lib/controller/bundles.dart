@@ -169,6 +169,21 @@ extension AppControllerBundles on AppController {
     final res = await clashCore.parseNodes(text);
     final proxies = res['proxies'];
     if (proxies is! List || proxies.isEmpty) {
+      final detail = res['detail']?.toString() ?? '';
+      switch (res['reason']) {
+        case 'full_config':
+          throw appLocalizations.nodeImportFullConfig;
+        case 'subscription_url':
+          throw appLocalizations.nodeImportSubscriptionUrl;
+        case 'inner_format':
+          throw appLocalizations.nodeImportInnerFormat;
+        case 'unsupported_scheme':
+          throw appLocalizations.nodeImportUnsupportedScheme(detail);
+        case 'unsupported_transport':
+          throw appLocalizations.nodeImportUnsupportedTransport(detail);
+        case 'no_links':
+          throw appLocalizations.nodeImportEmpty;
+      }
       final error = res['error']?.toString() ?? '';
       throw error.isEmpty ? appLocalizations.nodeImportEmpty : error;
     }
