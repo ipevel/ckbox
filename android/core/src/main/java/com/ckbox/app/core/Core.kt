@@ -11,6 +11,7 @@ object Core {
     private external fun networkChanged()
     private external fun getTraffic(): String
     private external fun purgeMemory(all: Boolean)
+    private external fun releaseCodePages()
     external fun stopTun()
 
     init {
@@ -92,6 +93,11 @@ object Core {
         }.onFailure {
             Log.e("Core", "Error calling networkChanged: ${it.message}", it)
         }
+    }
+
+    fun dropCodePages() {
+        runCatching { releaseCodePages() }
+            .onFailure { Log.e("Core", "Error calling releaseCodePages: ${it.message}", it) }
     }
 
     fun dozeSuspend(value: Boolean) {

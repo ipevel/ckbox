@@ -1,6 +1,10 @@
 #include <dlfcn.h>
 #include <jni.h>
 #include <malloc.h>
+#include <sys/mman.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #ifndef M_PURGE
 #define M_PURGE (-101)
@@ -21,6 +25,38 @@ Java_com_ckbox_app_core_Core_purgeMemory(JNIEnv *, jobject, jboolean all) {
         return;
     }
     mallopt_fn(M_PURGE, 0);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_ckbox_app_core_Core_releaseCodePages(JNIEnv *, jobject) {
+    FILE *maps = fopen("/proc/self/maps", "re");
+    if (!maps) {
+        return;
+    }
+    char *line = nullptr;
+    size_t capacity = 0;
+    ssize_t length;
+    while ((length = getline(&line, &capacity, maps)) > 0) {
+        if (line[length - 1] == '\n') {
+            line[--length] = '\0';
+        }
+        unsigned long start;
+        unsigned long end;
+        unsigned long inode;
+        char perms[5];
+        if (sscanf(line, "%lx-%lx %4s %*s %*s %lu", &start, &end, perms, &inode) != 4) continue;
+        if (strcmp(perms, "r-xp") != 0 || inode == 0) continue;
+        const char *path = strchr(line, '/');
+        if (!path) continue;
+        if (strncmp(path, "/dev/", 5) == 0 || strncmp(path, "/memfd:", 7) == 0) continue;
+        const size_t suffix = strlen(" (deleted)");
+        const size_t pathLength = strlen(path);
+        if (pathLength >= suffix && strcmp(path + pathLength - suffix, " (deleted)") == 0) continue;
+        madvise(reinterpret_cast<void *>(start), end - start, MADV_DONTNEED);
+    }
+    free(line);
+    fclose(maps);
 }
 
 #ifdef LIBCLASH
