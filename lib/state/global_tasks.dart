@@ -107,17 +107,23 @@ extension GlobalStateTasks on GlobalState {
       return;
     }
     backgroundMode.value = false;
+    final blockedPort = _pendingBlockedPort;
+    _pendingBlockedPort = null;
+    if (blockedPort != null) showPortInUse(blockedPort);
+    final tunError = _pendingTunError;
+    _pendingTunError = null;
+    if (tunError != null && !appState.realTunEnable) {
+      showNotifier(appLocalizations.tunStartFailed(tunError));
+    }
     windows?.setBackgroundMemoryPriority(false);
-    _backgroundCoreGcToken++;
     _backgroundCoreGcTimer?.cancel();
     _backgroundCoreGcTimer = null;
     _backgroundCleanupTimer?.cancel();
     _backgroundCleanupTimer = null;
-    _backgroundCleanupAt = null;
-    _syncVpnState();
+    syncVpnState();
   }
 
-  Future<void> _syncVpnState() async {
+  Future<void> syncVpnState() async {
     if (!system.isAndroid) return;
     try {
       final actuallyRunning = await service?.getStatus() ?? false;
@@ -149,18 +155,18 @@ extension GlobalStateTasks on GlobalState {
   }
 
   void _scheduleBackgroundCleanup() {
-    _scheduleBackgroundCoreGc(const Duration(seconds: 30), idleOnly: true);
-    _scheduleBackgroundResourceCleanup(
-      DateTime.now().add(Duration(seconds: system.isAndroid ? 180 : 300)),
-    );
-  }
+    _backgroundCoreGcTimer?.cancel();
+    _backgroundCoreGcTimer = Timer(const Duration(seconds: 30), () {
+      _backgroundCoreGcTimer = null;
+      if (!backgroundMode.value) {
+        return;
+      }
+      unawaited(_checkAndRunBackgroundCoreGc());
+    });
 
-  void _scheduleBackgroundResourceCleanup(DateTime at) {
-    _backgroundCleanupAt = at;
     _backgroundCleanupTimer?.cancel();
-    _backgroundCleanupTimer = Timer(at.difference(DateTime.now()), () {
+    _backgroundCleanupTimer = Timer(const Duration(seconds: 180), () {
       _backgroundCleanupTimer = null;
-      _backgroundCleanupAt = null;
       if (!backgroundMode.value) {
         return;
       }
@@ -168,40 +174,15 @@ extension GlobalStateTasks on GlobalState {
     });
   }
 
-  void _scheduleBackgroundCoreGc(Duration delay, {required bool idleOnly}) {
-    _backgroundCoreGcTimer?.cancel();
-    final token = ++_backgroundCoreGcToken;
-    _backgroundCoreGcTimer = Timer(delay, () {
-      _backgroundCoreGcTimer = null;
-      if (!backgroundMode.value || token != _backgroundCoreGcToken) {
-        return;
-      }
-      unawaited(_checkAndRunBackgroundCoreGc(token, idleOnly));
-    });
-  }
-
-  Future<void> _checkAndRunBackgroundCoreGc(int token, bool idleOnly) async {
-    if (!backgroundMode.value || !isInit || token != _backgroundCoreGcToken) {
+  Future<void> _checkAndRunBackgroundCoreGc() async {
+    if (!backgroundMode.value || !isInit) {
       return;
     }
     try {
-      final executed = await clashCore.requestGc(
+      await clashCore.requestGc(
         forceFreeOSMemory: true,
         purge: !system.isWindows,
-        idleOnly: idleOnly,
       );
-      if (executed ||
-          !idleOnly ||
-          !backgroundMode.value ||
-          token != _backgroundCoreGcToken) {
-        return;
-      }
-      const postpone = Duration(seconds: 30);
-      _scheduleBackgroundCoreGc(postpone, idleOnly: false);
-      final cleanupAt = _backgroundCleanupAt;
-      if (cleanupAt != null) {
-        _scheduleBackgroundResourceCleanup(cleanupAt.add(postpone));
-      }
     } catch (e) {
       commonPrint.debug('Background requestGc ignored: $e');
     }
@@ -209,6 +190,11 @@ extension GlobalStateTasks on GlobalState {
 
   void cleanupBackgroundResources() async {
     if (!backgroundMode.value) return;
+
+    final ref = appController.ref;
+    if (system.isAndroid && ref.exists(packagesProvider)) {
+      ref.read(packagesProvider.notifier).value = const [];
+    }
 
     final imageCache = PaintingBinding.instance.imageCache;
     imageCache.clearLiveImages();
@@ -226,16 +212,44 @@ extension GlobalStateTasks on GlobalState {
     await system.releaseCodePages();
   }
 
+  void setBlockedMixedPort(int? port) {
+    appController.ref.read(blockedMixedPortProvider.notifier).value = port;
+    _pendingBlockedPort = null;
+    if (port == null) return;
+    if (backgroundMode.value) {
+      _pendingBlockedPort = port;
+    } else {
+      showPortInUse(port);
+    }
+  }
+
+  void handleTunFailed(String reason) {
+    appController.ref.read(realTunEnableProvider.notifier).value = false;
+    if (backgroundMode.value) {
+      _pendingTunError = reason;
+    } else {
+      showNotifier(appLocalizations.tunStartFailed(reason));
+    }
+    appController.stopIfUnreachable();
+  }
+
   Future<void> handleStart([
     UpdateTasks? tasks,
     bool includeVpnService = true,
   ]) async {
-    startTime ??= DateTime.now();
-    if (system.isAndroid && isService) {
-      await clashLibHandler?.startListener();
-    } else {
-      await clashCore.startListener();
+    final started = system.isAndroid && isService
+        ? await clashLibHandler?.startListener() ?? false
+        : await clashCore.startListener();
+    setBlockedMixedPort(started ? null : config.patchClashConfig.mixedPort);
+    final expectsTun =
+        config.patchClashConfig.tun.enable &&
+        (system.isWindows || appState.realTunEnable);
+    if (!started && system.isDesktop && !expectsTun) {
+      await handleStop(includeVpnService);
+      appController.ref.read(runTimeProvider.notifier).value = null;
+      return;
     }
+    startTime ??= DateTime.now();
     if (includeVpnService) {
       await service?.startVpn();
     }

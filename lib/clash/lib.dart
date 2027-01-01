@@ -261,22 +261,6 @@ class ClashLibHandler {
     return AndroidVpnOptions.fromJson(vpnOptions as Map<String, Object?>);
   }
 
-  Traffic getTraffic() {
-    final trafficRaw = clashFFI.getTraffic();
-    final trafficString = trafficRaw.cast<Utf8>().toDartString();
-    clashFFI.freeCString(trafficRaw);
-    if (trafficString.isEmpty) return Traffic();
-    return Traffic.fromMap(json.decode(trafficString) as Map<String, dynamic>);
-  }
-
-  Traffic getTotalTraffic(bool value) {
-    final trafficRaw = clashFFI.getTotalTraffic();
-    final trafficString = trafficRaw.cast<Utf8>().toDartString();
-    clashFFI.freeCString(trafficRaw);
-    if (trafficString.isEmpty) return Traffic();
-    return Traffic.fromMap(json.decode(trafficString) as Map<String, dynamic>);
-  }
-
   Future<bool> startListener() async {
     clashFFI.startListener();
     return true;

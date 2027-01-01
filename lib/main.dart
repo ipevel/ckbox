@@ -28,7 +28,7 @@ ReceivePort? _messageReceiverPort;
 
 Future<void> main(List<String> args) async {
   globalState.isService = false;
-  WidgetsFlutterBinding.ensureInitialized();
+  CkboxWidgetsFlutterBinding.ensureInitialized();
 
   if (system.isDesktop &&
       (args.contains('--exit') || args.contains('--restart'))) {

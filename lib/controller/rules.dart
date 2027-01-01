@@ -1,6 +1,25 @@
 part of '../controller.dart';
 
 extension AppControllerRules on AppController {
+  Map<String, String> _ruleNodeTargetMap(
+    String profileId,
+    ClashConfigSnippet snippet, {
+    required bool managed,
+  }) {
+    final profile = _ref.read(profilesProvider).getProfile(profileId);
+    final scripted = profile != null && globalState.nodesScripted(profile);
+    return _ref
+        .read(nodesProvider)
+        .ruleTargets(profileId, snippet, managed: managed, scripted: scripted);
+  }
+
+  List<String> ruleNodeTargets(
+    String profileId,
+    ClashConfigSnippet snippet, {
+    required bool managed,
+  }) =>
+      _ruleNodeTargetMap(profileId, snippet, managed: managed).values.toList();
+
 
   Future<void> handleQuickAddRule(Metadata metadata) async {
     final profile = _ref.read(currentProfileProvider);
@@ -12,16 +31,21 @@ extension AppControllerRules on AppController {
     if (snippet == null) return;
     final managed = profile.isManaged;
     final result = await globalState
-        .showAdaptiveSheet<({List<Rule> rules, bool shared})>(
+        .showAdaptiveSheet<({List<Rule> rules, RuleScope scope})>(
           child: AddRuleDialog(
             snippet: snippet,
             metadata: metadata,
-            shared: managed ? true : null,
+            managed: managed,
+            scope: managed ? RuleScope.managed : RuleScope.profile,
+            nodes: ruleNodeTargets(profile.id, snippet, managed: managed),
           ),
         );
     if (result == null) return;
-    _prependRules(profile.id, result.rules, shared: result.shared);
-    _showRuleAdded(profile.id, managed: managed);
+    _prependRules(profile.id, result.rules, scope: result.scope);
+    _showRuleAdded(
+      profile.id,
+      managed: managed || result.scope == RuleScope.global,
+    );
   }
 
   Future<ClashConfigSnippet?> _loadEffectiveSnippet(String profileId) {
@@ -36,13 +60,15 @@ extension AppControllerRules on AppController {
   void _prependRules(
     String profileId,
     List<Rule> rules, {
-    required bool shared,
+    required RuleScope scope,
   }) {
-    if (shared) {
+    if (scope != RuleScope.profile) {
       _ref
           .read(managedSettingProvider.notifier)
           .updateState(
-            (state) => state.copyWith(rules: [...rules, ...state.rules]),
+            (state) => scope == RuleScope.global
+                ? state.copyWith(globalRules: [...rules, ...state.globalRules])
+                : state.copyWith(rules: [...rules, ...state.rules]),
           );
     } else {
       _ref.read(profilesProvider.notifier).updateProfile(profileId, (state) {
@@ -94,6 +120,7 @@ extension AppControllerRules on AppController {
             ? '$message\n${appLocalizations.deleteNodeRulesTip(total)}'
             : message,
       ),
+      confirmText: appLocalizations.delete,
     );
     if (confirmed != true) return false;
     final beforeSetup = _ref.read(needSetupProvider);

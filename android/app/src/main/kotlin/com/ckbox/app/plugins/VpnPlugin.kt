@@ -222,7 +222,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
 
             "hasPhysicalNetwork" -> {
-                result.success(getActivePhysicalNetworks().isNotEmpty())
+                result.success(getPhysicalUpstreamNetworks().isNotEmpty())
             }
 
             "quickResponse" -> {
@@ -270,6 +270,9 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
         }
     }
+
+    fun hasPhysicalNetwork(): Boolean = getPhysicalUpstreamNetworks().isNotEmpty()
+
 
     private fun getActivePhysicalNetworks(): Set<Network> {
         val current = networks
@@ -420,6 +423,12 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             score
         }
     }
+
+    fun isCellularUpstream(): Boolean = runCatching {
+        getDefaultPhysicalUpstreamNetwork()
+            ?.let { connectivity?.getNetworkCapabilities(it) }
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    }.getOrDefault(false)
 
     private fun resolveOnlineUnderlyingMode(upstream: Network): UnderlyingNetworkMode =
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) {
@@ -829,6 +838,10 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
+    private fun handleStartFailed() {
+        ServicePlugin.notifyVpnStartFailed()
+    }
+
     private fun handleStartService() {
         if (GlobalState.isCurrentlyStopping()) {
             android.util.Log.w("VpnPlugin", "VPN is in stopping state, delay start request")
@@ -841,7 +854,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     }
                 }
                 GlobalState.updateRunState(RunState.STOP)
-                ServicePlugin.notifyVpnStartFailed()
+                handleStartFailed()
             }
             return
         }
@@ -875,11 +888,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
                 if (!startAllowed || currentOptions == null) return@launch
 
-                val started = performStartCore(
-                    currentOptions,
-                    retry = true,
-                    notifyOnFailure = true,
-                )
+                val started = performStartCore(currentOptions, requestPermission = true)
                 if (!started) return@launch
                 requestSmartAutoStopCheck()
                 if (wasSmartStopped) {
@@ -894,8 +903,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private suspend fun performStartCore(
         currentOptions: VpnOptions,
-        retry: Boolean,
-        notifyOnFailure: Boolean,
+        requestPermission: Boolean,
     ): Boolean {
         resumeCore()
         var fd: Int? = 0
@@ -930,44 +938,39 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     }
                 }
                 if (!shouldHandle) return false
-                val appPlugin = if (notifyOnFailure) GlobalState.getCurrentAppPlugin() else null
+                val appPlugin = if (requestPermission) GlobalState.getCurrentAppPlugin() else null
                 if (appPlugin != null) {
                     withContext(Dispatchers.Main) {
                         appPlugin.requestVpnPermission {
                             val granted = runCatching {
                                 android.net.VpnService.prepare(CkboxApplication.getAppContext())
                             }.getOrNull() == null
-                            if (granted) handleStartService() else ServicePlugin.notifyVpnStartFailed()
+                            if (granted) handleStartService() else handleStartFailed()
                         }
                     }
                     return false
                 }
                 ServicePlugin.appWarn("VpnPlugin", "VPN permission required")
-                if (notifyOnFailure) {
-                    ServicePlugin.notifyVpnStartFailed()
-                }
+                handleStartFailed()
                 return false
             }
         }
 
         if (fd == null || (currentOptions.enable && fd <= 0)) {
-            if (retry) {
-                android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
-                delay(300)
-                try {
-                    fd = ckboxService?.start(currentOptions)
-                } catch (e: Exception) {
-                    android.util.Log.e("VpnPlugin", "Retry start failed: ${e.message}")
-                }
+            android.util.Log.w("VpnPlugin", "VPN establish failed, retrying...")
+            delay(300)
+            try {
+                fd = ckboxService?.start(currentOptions)
+            } catch (e: Exception) {
+                android.util.Log.e("VpnPlugin", "Retry start failed: ${e.message}")
+            }
             }
         }
 
         if (fd == null || (currentOptions.enable && fd <= 0)) {
             ServicePlugin.appError("VpnPlugin", "Establish VPN failed after retry")
             GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
-            if (notifyOnFailure) {
-                ServicePlugin.notifyVpnStartFailed()
-            }
+            handleStartFailed()
             return false
         }
 
@@ -988,9 +991,7 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         if (!tunStarted) {
             ServicePlugin.appError("VpnPlugin", "Start TUN failed")
             GlobalState.runLock.withLock { GlobalState.updateRunState(RunState.STOP) }
-            if (notifyOnFailure) {
-                ServicePlugin.notifyVpnStartFailed()
-            }
+            handleStartFailed()
             return false
         }
 
@@ -1173,9 +1174,11 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
             (ckboxService as? CkboxService)?.resetNotificationBuilder()
             (ckboxService as? CkboxVpnService)?.resetNotificationBuilder()
-            performStartCore(options, retry = false, notifyOnFailure = false)
-            withContext(Dispatchers.Main) {
-                Toast.makeText(CkboxApplication.getAppContext(), "Ckbox Connected", Toast.LENGTH_SHORT).show()
+            if (performStartCore(options, requestPermission = false)) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(CkboxApplication.getAppContext(), "Ckbox Connected", Toast.LENGTH_SHORT).show()
+                }
+            }
             }
             ServicePlugin.notifyNetworkChanged()
         }

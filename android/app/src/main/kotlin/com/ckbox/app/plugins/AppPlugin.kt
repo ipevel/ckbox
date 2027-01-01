@@ -32,6 +32,7 @@ import com.ckbox.app.extensions.awaitResult
 import com.ckbox.app.extensions.getActionIntent
 import com.ckbox.app.models.Package
 import com.ckbox.app.widget.HomeWidgets
+import com.ckbox.app.core.Core
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -197,8 +198,10 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
     }
 
     private fun isAndroidTV(): Boolean {
-        val uiMode = CkboxApplication.getAppContext().resources.configuration.uiMode
-        return (uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+        val context = CkboxApplication.getAppContext()
+        val uiMode = context.resources.configuration.uiMode
+        return (uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -257,7 +260,12 @@ class AppPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware 
                 }
             }
             "notifyLowMemory" -> {
+                scope.launch { packagesMutex.withLock { packages = emptyList() } }
                 GlobalState.notifyLowMemory()
+                result.success(true)
+            }
+            "releaseCodePages" -> scope.launch {
+                withContext(Dispatchers.IO) { Core.dropCodePages() }
                 result.success(true)
             }
             "updateExcludeFromRecents" -> {

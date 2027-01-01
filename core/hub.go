@@ -32,8 +32,6 @@ import (
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/age"
 	"github.com/metacubex/mihomo/component/geodata"
-	"github.com/metacubex/mihomo/component/iface"
-	"github.com/metacubex/mihomo/component/mmdb"
 	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
@@ -94,7 +92,10 @@ func handleInitClash(paramsString string) bool {
 		isInit = true
 		ensureLogSubscriber()
 		platform.InitPermissionGuard(params.HomeDir)
-		t.StartIPv6Monitor(func() {
+		t.StartNetworkMonitor(func() {
+			log.Infoln("[APP] Default interface changed, resetting connections")
+			handleResetConnections()
+		}, func() {
 			syncRunningTunInet6()
 			checkTunForwarding()
 		})
@@ -109,7 +110,8 @@ func handleStartListener() bool {
 	adapterProvider.HoldHealthChecks(healthCheckStartHold)
 	updateListeners()
 	resolver.ResetConnection()
-	return true
+	blockedMixedPort = blockedPort()
+	return blockedMixedPort == 0
 }
 
 func handleStopListener() bool {
@@ -307,7 +309,7 @@ func orderedGroupNames(proxies map[string]constant.Proxy) []string {
 	seen := map[string]bool{}
 	names := make([]string, 0)
 	add := func(name string) {
-		if seen[name] {
+		if seen[name] || profile.IsFrontGroup(name) {
 			return
 		}
 		if _, _, ok := proxyGroupOf(proxies[name]); !ok {
@@ -324,7 +326,7 @@ func orderedGroupNames(proxies map[string]constant.Proxy) []string {
 	}
 	rest := make([]string, 0)
 	for name, proxy := range proxies {
-		if seen[name] {
+		if seen[name] || profile.IsFrontGroup(name) {
 			continue
 		}
 		if _, _, ok := proxyGroupOf(proxy); ok {
@@ -375,15 +377,17 @@ func marshalProxiesAt(proxies map[string]constant.Proxy, seq uint64) ([]byte, er
 			TestUrl: shape.testUrl,
 			Hidden:  group.Hidden(),
 			Icon:    group.Icon(),
-			All:     make([]int, len(members)),
+			All:     make([]int, 0, len(members)),
 		}
 		if shape.hasNow {
 			now := group.Now()
 			item.Now = &now
 			nows[name] = now
 		}
-		for i, member := range members {
-			item.All[i] = indexOf(member)
+		for _, member := range members {
+			if !profile.IsFrontGroup(member.Name()) {
+				item.All = append(item.All, indexOf(member))
+			}
 		}
 		payload.Groups = append(payload.Groups, item)
 	}
@@ -452,32 +456,8 @@ func handleChangeProxy(data string, fn func(string string)) {
 	}()
 }
 
-func handleGetTraffic() string {
-	up, down := statistic.DefaultManager.NowTraffic(state.CurrentState.OnlyStatisticsProxy)
-	traffic := map[string]int64{
-		"up":   up,
-		"down": down,
-	}
-	data, err := json.Marshal(traffic)
-	if err != nil {
-		fmt.Println("Error:", err)
-		return ""
-	}
-	return string(data)
-}
-
-func handleGetTotalTraffic() string {
-	up, down := statistic.DefaultManager.TotalTraffic(state.CurrentState.OnlyStatisticsProxy)
-	traffic := map[string]int64{
-		"up":   up,
-		"down": down,
-	}
-	data, err := json.Marshal(traffic)
-	if err != nil {
-		fmt.Println("Error:", err)
-		return ""
-	}
-	return string(data)
+func getTrafficNow() (int64, int64) {
+	return statistic.DefaultManager.NowTraffic(state.CurrentState.OnlyStatisticsProxy)
 }
 
 type trafficPair struct {
@@ -519,11 +499,9 @@ func testProxyDelay(ctx context.Context, name, testUrl string, timeout int64) De
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Millisecond*time.Duration(timeout))
 	defer cancel()
-	start := time.Now()
 	value, err := proxy.URLTest(ctx, testUrl, expectedStatus)
 	if err == nil && value != 0 {
 		delay.Value = int32(value)
-		recordFirstDelay(testUrl, proxy.Name(), time.Since(start), value)
 	}
 	return delay
 }
@@ -558,6 +536,12 @@ func closeConnections() {
 		_ = c.Close()
 		return true
 	})
+}
+
+func resetConnections() {
+	closeConnections()
+	closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+	resolver.ResetConnection()
 }
 
 func resolvesThrough(name, target string) bool {
@@ -650,7 +634,7 @@ func handleCloseGroupConnections(groupName string) bool {
 func handleResetConnections() bool {
 	runLock.Lock()
 	defer runLock.Unlock()
-	resolver.ResetConnection()
+	resetConnections()
 	return true
 }
 
@@ -850,6 +834,8 @@ func recordLogHistory(entry logEntry) {
 	logHistory = append(logHistory, entry)
 }
 
+const tunErrorPrefix = "Start TUN listening error: "
+
 func ensureLogSubscriber() {
 	if logSubscriber != nil {
 		return
@@ -864,6 +850,9 @@ func ensureLogSubscriber() {
 	go func() {
 		defer close(pending)
 		for logData := range logSubscriber {
+			if reason, ok := strings.CutPrefix(logData.Payload, tunErrorPrefix); ok {
+				go sendMessage(Message{Type: TunFailedMessage, Data: reason})
+			}
 			if logData.LogLevel < log.Level() {
 				continue
 			}
@@ -911,19 +900,6 @@ func handleClearLogs() bool {
 	return true
 }
 
-func handleGetCountryCode(ip string, fn func(value string)) {
-	go func() {
-		runLock.Lock()
-		defer runLock.Unlock()
-		codes := mmdb.LookupCode(net.ParseIP(ip))
-		if len(codes) == 0 {
-			fn("")
-			return
-		}
-		fn(codes[0])
-	}()
-}
-
 func handleGetMemory(fn func(value string)) {
 	go func() {
 		samples := []metrics.Sample{
@@ -941,47 +917,6 @@ func handleGetMemory(fn func(value string)) {
 		}
 		fn(strconv.FormatUint(mem, 10))
 	}()
-}
-
-type interfaceInfo struct {
-	Name      string   `json:"name"`
-	Addresses []string `json:"addresses"`
-}
-
-func handleGetInterfaces() string {
-	iface.FlushCache()
-	ifaces, err := iface.Interfaces()
-	if err != nil {
-		return "[]"
-	}
-	tunDevice := ""
-	if currentConfig != nil {
-		tunDevice = currentConfig.General.Tun.Device
-	}
-	result := make([]interfaceInfo, 0, len(ifaces))
-	for name, item := range ifaces {
-		if name == tunDevice ||
-			item.Flags&net.FlagUp == 0 ||
-			item.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
-			continue
-		}
-		addresses := make([]string, 0, len(item.Addresses))
-		for _, prefix := range item.Addresses {
-			if addr := prefix.Addr(); addr.IsGlobalUnicast() || addr.IsPrivate() {
-				addresses = append(addresses, addr.String())
-			}
-		}
-		if len(addresses) == 0 {
-			continue
-		}
-		result = append(result, interfaceInfo{Name: name, Addresses: addresses})
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
-	data, err := json.Marshal(result)
-	if err != nil {
-		return "[]"
-	}
-	return string(data)
 }
 
 func handleGetCoreStatus(fn func(value string)) {
@@ -1258,13 +1193,14 @@ func handleSuspend(mode int) bool {
 
 func init() {
 	route.SetEmbedMode(true)
-	adapter.UrlTestHook = func(url string, name string, delay uint16) {
+	adapter.UrlTestHook = func(url string, name string, delay uint16, first time.Duration) {
 		value := int32(-1)
 		if delay != 0 {
 			value = int32(delay)
 		}
 		pushDelay(Delay{Url: url, Name: name, Value: value})
 		recordDelaySample(url, name, delay, adapter.UnifiedDelay.Load())
+		recordFirstDelay(url, name, delay, first)
 		noteSmartSample(url)
 	}
 	route.SwitchProxiesCallback = func(group string, _ string) {

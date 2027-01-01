@@ -201,9 +201,6 @@ func handleAction(action *Action, result ActionResult) {
 			result.success(value)
 		})
 		return
-	case getTrafficMethod:
-		result.success(handleGetTraffic())
-		return
 	case getTrafficSnapshotMethod:
 		result.success(handleGetTrafficSnapshot())
 		return
@@ -527,12 +524,6 @@ func handleAction(action *Action, result ActionResult) {
 		return
 	case stopListenerMethod:
 		result.success(handleStopListener())
-		return
-	case getCountryCodeMethod:
-		ip := action.Data.(string)
-		handleGetCountryCode(ip, func(value string) {
-			result.success(value)
-		})
 		return
 	case getMemoryMethod:
 		handleGetMemory(func(value string) {

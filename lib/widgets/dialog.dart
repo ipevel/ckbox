@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:ckbox/common/common.dart';
 import 'package:ckbox/providers/app.dart';
 import 'package:ckbox/widgets/pop_scope.dart';
+import 'package:ckbox/common/theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -55,7 +56,7 @@ class CommonDialog extends ConsumerWidget {
             style: TextButton.styleFrom(
               backgroundColor: backgroundColor,
               padding: const EdgeInsets.symmetric(horizontal: 24),
-            ),
+            ).copyWith(side: tvTextButtonSide(colorScheme)),
           ),
           child: actions.last,
         ),

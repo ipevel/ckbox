@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ var (
 	currentRawConfig *config.RawConfig
 	version          = 0
 	isRunning        = false
+	blockedMixedPort int
 	runLock          sync.Mutex
 	asyncDelaySlots  = make(chan struct{}, 50)
 )
@@ -162,10 +164,36 @@ func updateListeners() {
 	}
 }
 
+func mixedPortReady() bool {
+	return currentConfig == nil || currentConfig.General.MixedPort == 0 || listener.GetPorts().MixedPort != 0
+}
+
+func blockedPort() int {
+	if mixedPortReady() {
+		return 0
+	}
+	return currentConfig.General.MixedPort
+}
+
+func notifyMixedPort() {
+	if !isRunning {
+		return
+	}
+	port := blockedPort()
+	if port == blockedMixedPort {
+		return
+	}
+	blockedMixedPort = port
+	sendMessage(Message{Type: MixedPortMessage, Data: port})
+}
+
 func syncRunningTunInet6() {
 	runLock.Lock()
 	defer runLock.Unlock()
 	if !isRunning || currentConfig == nil || !currentConfig.General.Tun.Enable {
+		return
+	}
+	if currentConfig.General.Interface == "" && !t.HasDefaultInterface() {
 		return
 	}
 	if !t.SyncInet6(currentConfig, currentTunInet6) {
@@ -226,8 +254,29 @@ func clearRestoredURLTestPicks() {
 	}
 }
 
-func patchSelectGroup(mapping map[string]string) {
-	for name, proxy := range tunnel.Proxies() {
+func resolveSelected(proxies map[string]constant.Proxy, mapping map[string]string) map[string]string {
+	resolved := maps.Clone(mapping)
+	for name, selected := range mapping {
+		_, group, ok := proxyGroupOf(proxies[name])
+		if !ok || group.Type() != constant.Selector {
+			continue
+		}
+		if slices.ContainsFunc(group.Providers(), func(provider cp.ProxyProvider) bool {
+			return provider.VehicleType() != cp.Compatible
+		}) {
+			continue
+		}
+		if !slices.ContainsFunc(group.Proxies(), func(proxy constant.Proxy) bool {
+			return proxy.Name() == selected
+		}) {
+			resolved[name] = group.Now()
+		}
+	}
+	return resolved
+}
+
+func patchSelectGroup(proxies map[string]constant.Proxy, mapping map[string]string) {
+	for name, proxy := range proxies {
 		outbound, ok := proxy.(*adapter.Proxy)
 		if !ok {
 			continue
@@ -351,6 +400,7 @@ func updateConfig(params *UpdateParams) {
 	}
 
 	updateListeners()
+	notifyMixedPort()
 }
 
 var geoDataLock sync.Mutex
@@ -597,6 +647,14 @@ func setupConfig(params *profile.SetupParams) (global string, err error) {
 	if !isRunning {
 		provider.HoldHealthChecks(healthCheckStartHold)
 	}
+	selectedMap := params.SelectedMap
+	if prepared.global != "" {
+		selectedMap = make(map[string]string, len(params.SelectedMap)+1)
+		maps.Copy(selectedMap, params.SelectedMap)
+		selectedMap["GLOBAL"] = prepared.global
+	}
+	selectedMap = resolveSelected(currentConfig.Proxies, selectedMap)
+	patchSelectGroup(currentConfig.Proxies, selectedMap)
 	hub.ApplyConfig(currentConfig)
 	clearRestoredURLTestPicks()
 	closeIdleOutbounds(oldProxies, oldProviders)
@@ -604,15 +662,10 @@ func setupConfig(params *profile.SetupParams) (global string, err error) {
 	resetGroupShapes()
 	resetDelayState()
 	setDelayScope(params.ProfilePath)
-	selectedMap := params.SelectedMap
-	if prepared.global != "" {
-		selectedMap = make(map[string]string, len(params.SelectedMap)+1)
-		maps.Copy(selectedMap, params.SelectedMap)
-		selectedMap["GLOBAL"] = prepared.global
-	}
-	patchSelectGroup(selectedMap)
+	patchSelectGroup(currentConfig.Proxies, selectedMap)
 	go rebuildSmartPick()
 	updateListeners()
+	notifyMixedPort()
 	tryUnloadGeoData()
 	debug.FreeOSMemory()
 	platform.SchedulePermissionSync()

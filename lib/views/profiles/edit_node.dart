@@ -21,6 +21,7 @@ const _udpTransportTypes = {
   'hysteria2',
   'tuic',
   'shadowquic',
+  'tsubasa',
 };
 
 const _unpickableGroups = {'自动选择', managedAnchorGroup};
@@ -244,7 +245,8 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     super.initState();
     final profile = ref.read(currentProfileProvider);
     final managed = profile == null || profile.isManaged;
-    _scripted = !managed && globalState.nodesScripted(profile);
+    _scripted =
+        !managed && !profile.isLocalNodes && globalState.nodesScripted(profile);
     _binding = managed
         ? null
         : _scripted
@@ -407,6 +409,12 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
       _nodes = nodes;
       _tested = false;
       _delay = null;
+      if (ref.read(currentProfileIdProvider) == localProfileId) {
+        _nodes = [for (final node in nodes) node.copyWith(scriptEnable: false)];
+        _role = NodeRole.regular;
+        _managedEnable = false;
+        _binding = const NodeBinding();
+      }
     });
     unawaited(_loadManaged());
     widget.ready.value = true;
@@ -461,22 +469,30 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     if (_role != NodeRole.landing) ..._nodeRegions,
   };
 
-  Future<void> _handlePickFront() async {
+  Future<void> _handlePickFront(
+    List<Group> groups, {
+    bool managed = false,
+  }) async {
     final front = await showFrontPicker(
-      selected: _binding?.front ?? '',
-      groups: ref.read(currentGroupsStateProvider).value,
+      selected: (managed ? _managed : _binding)?.front ?? '',
+      groups: groups,
       excluded: {for (final node in _nodes) node.name},
     );
-    final binding = _binding;
+    final binding = managed ? _managed : _binding;
     if (front == null || binding == null || !mounted) return;
+    final updated = binding.copyWith(
+      front: front,
+      groups: [
+        for (final item in binding.groups)
+          if (item != front) item,
+      ],
+    );
     setState(() {
-      _binding = binding.copyWith(
-        front: front,
-        groups: [
-          for (final item in binding.groups)
-            if (item != front) item,
-        ],
-      );
+      if (managed) {
+        _managed = updated;
+      } else {
+        _binding = updated;
+      }
     });
   }
 
@@ -630,6 +646,8 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
           child: Text(
             landing
                 ? appLocalizations.landingNodeDesc
+                : ref.watch(currentProfileIdProvider) == localProfileId
+                ? appLocalizations.localNodeDesc
                 : appLocalizations.regularNodeDesc,
             style: context.textTheme.bodySmall?.copyWith(
               color: context.colorScheme.onSurfaceVariant,
@@ -640,7 +658,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
     );
   }
 
-  List<Widget> _buildManaged(bool managed) {
+  List<Widget> _buildManaged(bool managed, List<Group> groups) {
     final landing = _role == NodeRole.landing;
     final ids = {for (final node in _nodes) node.id};
     final nodeFronts = ref.watch(
@@ -655,6 +673,17 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
         ],
       ),
     );
+    final frontGroups = [
+      if (managed)
+        for (final group in groups)
+          if (group.hidden != true &&
+              group.name != managedDefaultGroup &&
+              !group.all.any((proxy) => proxy.name == managedDefaultGroup) &&
+              group.all.any(
+                (proxy) => !outboundBatchExcludedTypes.contains(proxy.type),
+              ))
+            group,
+    ];
     return [
       _buildSwitch(
         title: appLocalizations.applyManaged,
@@ -675,6 +704,9 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
                 : null,
             landing: landing,
             defaults: _managedDefaults,
+            onPickFront: frontGroups.isEmpty
+                ? null
+                : () => _handlePickFront(frontGroups, managed: true),
             onChanged: (value) => setState(() => _managed = value),
           ),
         ),
@@ -696,7 +728,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
           _binding = value ? const NodeBinding() : null;
         }),
       ),
-      if (binding != null) ...[
+      if (binding != null && (landing || !profile.isLocalNodes)) ...[
         const SizedBox(height: 12),
         _buildCard(
           groups.isEmpty
@@ -717,7 +749,9 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
                     for (final group in groups)
                       if (group.name != GroupName.GLOBAL.name) group.name,
                   ],
-                  onPickFront: _handlePickFront,
+                  onPickFront: () => _handlePickFront(
+                    ref.read(currentGroupsStateProvider).value,
+                  ),
                   onChanged: (value) => setState(() => _binding = value),
                 ),
         ),
@@ -773,7 +807,7 @@ class EditNodeViewState extends ConsumerState<EditNodeView> {
                 ],
               ),
             ),
-            if (expanded) ..._buildManaged(managed),
+            if (expanded) ..._buildManaged(managed, groups),
           ],
         ],
       ),

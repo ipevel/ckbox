@@ -907,6 +907,7 @@ class _EditorPageState extends ConsumerState<EditorPage> {
                       maxZoom: _kMaxEditorZoom,
                       lineNumberMaxZoom: _kMaxLineNumberZoom,
                       onZoomEnd: _commitZoom,
+                      remoteNavigation: globalState.isAndroidTV,
                       onContextMenu: _showContextMenu,
                       suggestionPopupBuilder: (_, details) =>
                           CustomSingleChildLayout(

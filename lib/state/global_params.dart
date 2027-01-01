@@ -30,6 +30,7 @@ extension GlobalStateParams on GlobalState {
   Future<SetupParams> buildSetupParams({
     required ClashConfig patchConfig,
     Profile? profile,
+    bool runScript = true,
   }) async {
     final targetProfile = profile ?? config.currentProfile;
     final params = SetupParams(
@@ -42,7 +43,9 @@ extension GlobalStateParams on GlobalState {
     return params.copyWith(
       profilePath: await appPath.getProfilePath(targetProfile.id),
       ageSecretKey: targetProfile.ageSecretKey ?? '',
-      scriptedConfig: await _writeScriptedConfig(targetProfile),
+      scriptedConfig: runScript
+          ? await _writeScriptedConfig(targetProfile)
+          : '',
       patch: await buildPatchParams(
         patchConfig: patchConfig,
         profile: targetProfile,
@@ -59,9 +62,9 @@ extension GlobalStateParams on GlobalState {
 
   Future<SetupParams?> buildValidateParams(Profile profile) async {
     final currentProfileId = config.currentProfileId;
-    if (isService ||
-        _scriptActive(profile) ||
-        (currentProfileId != null && currentProfileId != profile.id)) {
+    final scripted = _scriptActive(profile);
+    final inactive = currentProfileId != null && currentProfileId != profile.id;
+    if (isService || (!profile.isLocalNodes && (scripted || inactive))) {
       return null;
     }
     final patchConfig = config.patchClashConfig;
@@ -70,6 +73,7 @@ extension GlobalStateParams on GlobalState {
         enable: patchConfig.tun.enable && appState.realTunEnable,
       ),
       profile: profile,
+      runScript: !scripted,
     );
   }
 
@@ -159,7 +163,6 @@ extension GlobalStateParams on GlobalState {
         'auto-redirect': system.isLinux,
         if (system.isLinux) 'gso': true,
         'strict-route': tun.strictRoute,
-        'endpoint-independent-nat': tun.endpointIndependentNat,
         'disable-icmp-forwarding': tun.disableIcmpForwarding,
         'mtu': tun.mtu,
       },
@@ -233,6 +236,13 @@ extension GlobalStateParams on GlobalState {
               'fallback': managedDefaultGroup,
             }
           : null,
+      'global-rules': config.managedProps.globalRules.isEmpty
+          ? null
+          : {
+              'rules': [
+                for (final rule in config.managedProps.globalRules) rule.value,
+              ],
+            },
       'disabled-groups': scriptActive
           ? const []
           : [

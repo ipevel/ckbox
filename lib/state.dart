@@ -16,6 +16,7 @@ import 'package:ckbox/providers/state.dart' as providers_state;
 
 import 'package:ckbox/widgets/dialog.dart';
 import 'package:ckbox/widgets/sheet.dart';
+import 'package:ckbox/views/config/general.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -77,7 +78,9 @@ class GlobalState {
   VoidCallback? focusDashboardStartSwitch;
   late Measure measure;
   late CommonTheme theme;
-  Color accentColor = Color(defaultPrimaryColor);
+  Color accentColor = Color(
+    system.isDesktop ? desktopFallbackColor : defaultPrimaryColor,
+  );
   // ignore: deprecated_member_use
   CorePalette? corePalette;
   DateTime? startTime;
@@ -91,12 +94,12 @@ class GlobalState {
   bool _isExecutingTasks = false;
   bool _needsTaskRestart = false;
   Timer? _backgroundCoreGcTimer;
-  int _backgroundCoreGcToken = 0;
   Timer? _backgroundCleanupTimer;
-  DateTime? _backgroundCleanupAt;
   final Lock _scriptEvaluateLock = Lock();
   int _relayStamp = 0;
   bool isInit = false;
+  int? _pendingBlockedPort;
+  String? _pendingTunError;
   String? providerRefreshProfileId;
 
   bool get hasMediaUnlockWidget {
@@ -234,9 +237,7 @@ class GlobalState {
   Future<void> _initDynamicColor() async {
     try {
       corePalette = await DynamicColorPlugin.getCorePalette();
-      accentColor =
-          await DynamicColorPlugin.getAccentColor() ??
-          Color(defaultPrimaryColor);
+      accentColor = await DynamicColorPlugin.getAccentColor() ?? accentColor;
     } catch (_) {}
   }
 
