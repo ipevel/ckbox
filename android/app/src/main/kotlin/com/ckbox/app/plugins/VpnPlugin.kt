@@ -964,7 +964,6 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             } catch (e: Exception) {
                 android.util.Log.e("VpnPlugin", "Retry start failed: ${e.message}")
             }
-            }
         }
 
         if (fd == null || (currentOptions.enable && fd <= 0)) {
@@ -1178,7 +1177,6 @@ data object VpnPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(CkboxApplication.getAppContext(), "Ckbox Connected", Toast.LENGTH_SHORT).show()
                 }
-            }
             }
             ServicePlugin.notifyNetworkChanged()
         }
