@@ -349,6 +349,16 @@ func updateNetworkKey(s *C.char) {
 	setNetworkKey(C.GoString(s))
 }
 
+//export getTraffic
+func getTraffic() *C.char {
+	up, down := getTrafficNow()
+	data, err := json.Marshal(trafficPair{Up: up, Down: down})
+	if err != nil {
+		return C.CString("")
+	}
+	return C.CString(string(data))
+}
+
 //export networkChanged
 func networkChanged() {
 	defer func() {
